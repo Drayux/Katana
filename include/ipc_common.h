@@ -19,7 +19,6 @@
 typedef enum {
 	APP_CMD_ERROR = -1,
 	APP_CMD_NONE = 0, // poll timeout (maybe, this is a TODO idea)
-	APP_CMD_SCAN,
 	APP_CMD_QUIT,     // issues a quit command (might not exit right away)
 	APP_CMD_START,
 	APP_CMD_SPLIT,
@@ -28,8 +27,10 @@ typedef enum {
 	APP_CMD_STOP,
 	APP_CMD_LOAD,
 	APP_CMD_SAVE,
-	__APP_CMD_MAX,
 	// TODO: The rest of the split commands
+	APP_CMD_SCAN = 128,
+	APP_CMD_ACCEPT,
+	__APP_CMD_MAX, // TODO: Is this really necessary?
 } app_cmd_t;
 
 /* ^^ TODO -- considering the alternative:
@@ -54,7 +55,7 @@ typedef struct __attribute__((__packed__)) {
 int ipc_listen(void);
 int ipc_handle(int sock_fd, io_handler_t on_msg); /* incoming connection handler */
 int ipc_connect(void);
-int ipc_send(ipc_msg_t * msg, bool try_again); // TODO: ipc refactor
+int ipc_send(int send_fd, ipc_msg_t * msg);
 char * ipc_get_socket_path(void);
 int ipc_unlink_socket_path(void);
 // void ipc_set_send_fd(int fd);
@@ -63,16 +64,18 @@ int ipc_unlink_socket_path(void);
 // - ipc_send_cmd (wrapper to create a command object, send it, and free it)
 // - ipc_new_msg (public subroutine of the above to make a message struct)
 
-// TODO: ipc refactor
+/* TODO: Not sure if it's worth having these anymore, leaving them as a
+ * reminder to consider down the road --
+ *
 static inline ssize_t ipc_send_yield(ipc_msg_t * msg)
 {
 	return ipc_send(msg, true);
 }
-// TODO: ipc refactor
 static inline ssize_t ipc_send_drop(ipc_msg_t * msg)
 {
 	return ipc_send(msg, false);
 }
+ */
 
 static inline char const * app_cmd_to_str(app_cmd_t cmd)
 {

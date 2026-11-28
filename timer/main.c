@@ -128,8 +128,9 @@ int main(int argc, char * argv[])
 				LOG_ERRORF("Unsupported main loop event: %d", event_op);
 				continue;
 			case APP_CMD_NONE:
-				LOG_INFO("Empty cmd");
-				continue;
+				LOG_INFO("Empty app command");
+			case APP_CMD_ACCEPT:
+				continue; /* thread wake for new IPC connection */
 
 			case APP_CMD_SPLIT:
 				LOG_INFO("Receive split");

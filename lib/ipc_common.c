@@ -13,10 +13,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-static int send_fd = 0;
-
-struct conn_handle_args {
-	int sock_fd;
+struct conn_handler_args {
+	int conn_fd;
+	int handler_num;
 	io_handler_t on_msg;
 };
 static void * _conn_handle_loop(void * _args);
@@ -27,6 +26,7 @@ int ipc_listen(void)
 	int status = 0; // OK
 	int sockfd = -1;
 	char * sockpath;
+	char * err = "Failed to bind IPC socket";
 	struct sockaddr_un addr = {
 		.sun_family = AF_UNIX,
 	};
@@ -40,28 +40,29 @@ int ipc_listen(void)
 	unlink(sockpath); // TODO: Test to be 100% sure this always returns
 					  // what we expect (no symlinks, etc.)
 
-	if ((sockfd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
-		status = -errno;
-
-		LOG_ERROR("Failed to create IPC socket");
-		free(sockpath);
-		return status;
+	sockfd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (sockfd < 0) {
+		err = "Failed to create IPC socket";
+		goto listen_fail;
 	}
 
 	if (bind(sockfd, (struct sockaddr *) &addr, sizeof(addr)) < 0);
 	else if (listen(sockfd, 20) < 0); // backlog for many short connections
 	else {
-		// Success path
+
+		/* Success path */
 		LOG_INFOF("Created IPC listener socket %s", sockpath);
-		free(sockpath);
+		NULL_FREE(sockpath);
 		return sockfd;
+
 	}
 
+listen_fail:
 	status = -errno;
 
-	LOG_ERROR("Failed to bind IPC socket");
-	close(sockfd);
-	free(sockpath);
+	LOG_ERRORF("%s", err);
+	DESTROY_FD(sockfd);
+	NULL_FREE(sockpath);
 
 	return status ? status : sockfd;
 }
@@ -70,19 +71,48 @@ int ipc_listen(void)
  * specified command handler routine */
 int ipc_handle(int sock_fd, io_handler_t on_msg)
 {
-	int status;
+	static int handler_num = 0; ++handler_num;
+
+	int conn_fd;
 	pthread_t handler_thread;
-	struct conn_handle_args args = {
-		.sock_fd = sock_fd,
+
+	struct conn_handler_args args = {
+		.conn_fd = -1, /* populate on success */
+		.handler_num = handler_num, /* debug logging */
 		.on_msg = on_msg,
 	};
 
-	status = pthread_create(&handler_thread, NULL, &_conn_handle_loop, &args);
-	if (!status) {
-		status = pthread_detach(handler_thread);
+	void * _args = malloc(sizeof(struct conn_handler_args));
+	ASSERT_ALLOC(_args, -1);
+
+	LOG_DEBUGF("incoming IPC connection (pending handler %d)",
+		handler_num);
+	conn_fd = accept4(sock_fd, NULL, NULL, SOCK_CLOEXEC);
+	if (conn_fd <= STDERR_FILENO) {
+		if (conn_fd < 0) {
+			// perror("accept fail");
+			LOG_ERROR("Failed accept incoming IPC connection");
+		}
+		else {
+			LOG_ERROR("Invalid IPC client fd during accept");
+		}
+		return -1; // TODO: better return values
 	}
 
-	return status;
+	args.conn_fd = conn_fd;
+	memcpy(_args, &args, sizeof(struct conn_handler_args));
+
+	if (pthread_create(&handler_thread, NULL, &_conn_handle_loop, _args)) {
+		LOG_ERRORF("failed to spawn IPC connection handler thread (handler %d)",
+			handler_num);
+		NULL_FREE(_args);
+		return -1; // TODO: better return values
+	}
+
+	LOG_DEBUGF("spawn new IPC connection handler thread (handler %d)",
+		handler_num);
+
+	return pthread_detach(handler_thread);
 }
 
 // Checks if the socket exists and connects to it if so. Returns socket fd on
@@ -126,51 +156,39 @@ int ipc_connect(void)
 
 /* NOTE: All host -> network conversions happen here, NOT BEFORE!
  * Katana should trust the values of this at any point outside this function. */
-int ipc_send(ipc_msg_t * msg, bool try_again)
+int ipc_send(int send_fd, ipc_msg_t * msg)
 {
-	int status;
-	ipc_msg_t proxy;
+	int status = 0;
 
-	if (send_fd <= STDERR_FILENO) {
-		LOG_ERROR("No IPC send fd set");
-		return -1;
-	}
-	else if (!msg) {
+	if (!msg) {
 		LOG_ERROR("Send NULL msg");
 		return -1;
 	}
-
-	if (msg->len > KATANA_IPC_MAX_PAYLOAD) {
+	else if (msg->len > KATANA_IPC_MAX_PAYLOAD) {
 		LOG_ERROR("App command exceeds maximum send size");
 		return -1;
 	}
 
-	// proxy.ts = msg->ts; // TODO (ts_upper / ts_lower)
-	proxy.op = htons(msg->op);
-	proxy.len = htons(msg->len);
-
-	/* TODO:
-	   // Thinking about refactoring ipc_set_send_fd into ipc_init
-	if (try_again) {
-		pthread_mutex_lock(LOCK);
-	}
-	else if (pthread_mutex_trylock(LOCK) < 0) {
-		return 1;
-	}
-	 */
 	/* Write just the header */
-	/* TODO pt2: I think this implementation has a bug as it sits with the
-	 * handler in event.c. When the first write is sent, the socket becomes
-	 * ready, so the handler goes to read it. It exits immediately instead of
-	 * waiting for a complete message to be sent. */
-	// ^^ TODO pt3: now I'm refactoring io_write_msg, so this may need to be tweaked
-	status = io_write_msg(send_fd, &proxy, sizeof(ipc_msg_t), try_again);
+	// status = io_write_msg(send_fd, msg, sizeof(ipc_msg_t), true);
 	//
-	if (status == 0) {
-		if (msg->len > 0) {
-			/* Write just the payload */
-			status = io_write_msg(send_fd, msg->_buf, msg->len, try_again);
+	// if (!status && msg->len > 0) {
+		// /* Write just the payload */
+		// status = io_write_msg(send_fd, msg->_buf, msg->len, true);
+	// }
+	ssize_t send_len = 0;
+	// size_t remaining = msg->len;
+	size_t remaining = sizeof(ipc_msg_t) + msg->len;
+	// void * msg_ptr = msg->_buf;
+	void * msg_ptr = &msg;
+	while (remaining > 0) {
+		send_len = send(send_fd, msg_ptr, remaining, MSG_NOSIGNAL); // TODO what is this flag?
+		if (send_len < 0) {
+			if (errno == EINTR) continue;
+            return -1;
 		}
+		msg_ptr += send_len;
+		remaining -= send_len;
 	}
 
 	if (status < 0) {
@@ -243,48 +261,49 @@ int ipc_unlink_socket_path(void)
  * (TODO: probably more important stuff to document) */
 static void * _conn_handle_loop(void * _args)
 {
-	struct conn_handle_args const * args = _args;
-	int sock_fd = args->sock_fd;
-	io_handler_t on_msg = args->on_msg;
+	struct conn_handler_args const * args = _args;
 
-	int client_fd;
 	io_buf_t * conn_buf = NULL;
 
-	// errno = 0;
-	if ((client_fd = accept(sock_fd, NULL, NULL)) <= STDERR_FILENO) {
-		if (client_fd < 0) {
-			// status = -errno;
-			// perror("accept fail");
-			LOG_ERROR("Failed accept incoming IPC conenction");
-		}
-		else {
-			LOG_ERROR("Invalid IPC client fd during accept");
-		}
-		return NULL;
+	int const conn_fd = args->conn_fd;
+	int const handler_num = args->handler_num;
+	io_handler_t on_msg = args->on_msg;
+	NULL_FREE(_args);
+
+	if (conn_fd <= 0) {
+		goto handler_exit;
 	}
 
 	conn_buf = io_buf_create(KATANA_IPC_MAX_PAYLOAD);
-	// ^^ TODO: This is plenty of space for now, but that may change
+	if (!conn_buf) {
+		goto handler_exit;
+	}
 
 	/* Loop on the connection, passing received bytes to on_msg */
-	// ^^ loop handles the ipc_msg format..i.e. makes sure it sees a complete message
-	// ^^ loop may timeout unless it receives a keep-alive message
+	LOG_DEBUGF("IPC connection handler pre-read/write (handler %d)",
+		handler_num);
 	while (!conn_buf->status) {
-		io_read(client_fd, conn_buf, on_msg, NULL);
+		//
+		io_read(conn_fd, conn_buf, on_msg, NULL);
+		//
 		if (conn_buf->status == IO_REPLY) {
-			io_write(client_fd, conn_buf, NULL, NULL);
+			// io_write(conn_fd, conn_buf, NULL, NULL);
 			// ^^ conn_buf->status is reset if this call succeeds
+			LOG_DEBUG("TODO: use ipc_send to reply");
 		}
 	}
 
 	/* --- */
 
+handler_exit:
 	/* NOTE: No reporter for this thread since we don't expect it to last the
 	 * lifetime of the program */
-	LOG_INFOF("IPC connection exited with status %d", conn_buf->status);
-
-	DESTROY_FD(client_fd);
+	LOG_INFOF("IPC connection handler exit; status %d (handler %d)",
+		conn_buf->status, handler_num);
 	NULL_FREE(conn_buf);
 
+	if (conn_fd > STDERR_FILENO) {
+		close(conn_fd);
+	}
 	return NULL;
 }

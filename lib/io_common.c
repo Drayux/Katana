@@ -82,6 +82,7 @@ int io_read(int recv_fd, io_buf_t * buf,
 			read_len : IO_BLOCK_SIZE;
 		//
 		bytes_read = read(recv_fd, msg_ptr, read_len);
+		// fprintf(stderr, "read %ld bytes\n", bytes_read);
 
 		if (bytes_read < 0) {
 			rd_status = errno;
@@ -108,6 +109,9 @@ int io_read(int recv_fd, io_buf_t * buf,
 			// else { /* Leave buffer untouched */ }
 
 			return buf->filled;
+		}
+		else if (!bytes_read) {
+			break; /* no data left to read for now (usually peer closed) */
 		}
 
 		/* -- Successful read call -- */
@@ -296,6 +300,8 @@ int io_read_msg(int recv_fd, void * buf, size_t len, bool try_again)
  *   to the same send_fd and strlen(msg) > IO_BLOCK_SIZE
  *
  * Returns number of bytes left to write (aka 0 on success, positive on err)
+ *
+ * NOTE / TODO: This routine does not drain the io_buffer if one is used.
  * */
 int io_write_msg(int send_fd, void * msg, size_t len, bool try_again)
 {
