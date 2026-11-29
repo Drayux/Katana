@@ -170,15 +170,12 @@ int main(int argc, char * argv[])
 	}
 
 	if (cmd_msg) {
-
-		//
+		/*/ Dump the header for debugging
 		unsigned char * ptr = (unsigned char *) cmd_msg;
 		for (int i = 0; i < sizeof(ipc_msg_t); ++i) {
 			fprintf(stderr, "[%d] : %02x .", i, ptr[i]);
 			fprintf(stderr, "\n");
-		}
-		//
-
+		} //*/
 		ipc_send(ipc_sock_fd, cmd_msg);
 	}
 	else {

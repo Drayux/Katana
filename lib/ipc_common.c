@@ -159,6 +159,10 @@ int ipc_connect(void)
 int ipc_send(int send_fd, ipc_msg_t * msg)
 {
 	int status = 0;
+	ssize_t bytes_sent = 0;
+
+	void * msg_ptr = NULL;
+	size_t bytes_remaining = -1;
 
 	if (!msg) {
 		LOG_ERROR("Send NULL msg");
@@ -169,26 +173,35 @@ int ipc_send(int send_fd, ipc_msg_t * msg)
 		return -1;
 	}
 
-	/* Write just the header */
-	// status = io_write_msg(send_fd, msg, sizeof(ipc_msg_t), true);
-	//
-	// if (!status && msg->len > 0) {
-		// /* Write just the payload */
-		// status = io_write_msg(send_fd, msg->_buf, msg->len, true);
-	// }
-	ssize_t send_len = 0;
-	// size_t remaining = msg->len;
-	size_t remaining = sizeof(ipc_msg_t) + msg->len;
-	// void * msg_ptr = msg->_buf;
-	void * msg_ptr = &msg;
-	while (remaining > 0) {
-		send_len = send(send_fd, msg_ptr, remaining, MSG_NOSIGNAL); // TODO what is this flag?
-		if (send_len < 0) {
-			if (errno == EINTR) continue;
-            return -1;
+	/* Send just the header */
+	msg_ptr = msg;
+	bytes_remaining = sizeof(ipc_msg_t);
+	while (bytes_remaining > 0) {
+		bytes_sent = send(send_fd, msg_ptr, bytes_remaining, MSG_NOSIGNAL);
+		if (bytes_sent < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			status = -errno;
+			break;
 		}
-		msg_ptr += send_len;
-		remaining -= send_len;
+		msg_ptr += bytes_sent;
+		bytes_remaining -= bytes_sent;
+	}
+
+	/* Send the payload (if any) */
+	bytes_remaining = msg->len;
+	while (!status && bytes_remaining > 0) {
+		bytes_sent = send(send_fd, msg_ptr, bytes_remaining, MSG_NOSIGNAL);
+		if (bytes_sent < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			status = -errno;
+			break;
+		}
+		msg_ptr += bytes_sent;
+		bytes_remaining -= bytes_sent;
 	}
 
 	if (status < 0) {
@@ -198,7 +211,6 @@ int ipc_send(int send_fd, ipc_msg_t * msg)
 		LOG_DEBUGF("App command %s dropped because the pipe was busy",
 			app_cmd_to_str(msg->op));
 	}
-	// pthread_mutex_unlock(LOCK);
 
 	return status;
 }

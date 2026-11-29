@@ -542,14 +542,6 @@ static int read_ipc_msg(io_buf_t * const buf)
 	payload_len = ntohs(inc_msg_hdr.len);
 	total_len = sizeof(ipc_msg_t) + payload_len;
 
-	//
-	unsigned char * ptr = (unsigned char *) &inc_msg_hdr;
-	for (int i = 0; i < sizeof(ipc_msg_t); ++i) {
-		fprintf(stderr, "[%d] : %02x .", i, ptr[i]);
-		fprintf(stderr, "\n");
-	}
-	//
-
 	if (total_len > KATANA_IPC_MAX_PAYLOAD) {
 		// LOG_WARNF("incoming IPC message reported length is too large %lu", total_len);
 		LOG_WARNF("incoming IPC message reported length is too large %u", payload_len);
