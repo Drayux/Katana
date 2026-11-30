@@ -118,13 +118,15 @@ static void title_set_content(WINDOW * bar_win, const char * title)
 static void help_draw_all(WINDOW * info_window)
 {
 	// TODO: Ideally this could be parsed rather than hard-coded
-	char const * help_str = "Press a key to invoke the corresponding command:\n"
-		" >    q     --  Quit\n"
+	char const * help_str = "Press a key to invoke the corresponding action:\n"
+		" > [SPACE]  --  Start / split timer\n"
+		" > [BKSPC]  --  Load debug splits / reset\n"
+		" >    x     --  Stop the timer\n"
 		" >    h     --  Show help pane (this!)\n"
-		" > [SPACE]  --  Start / split timer\n\n"
-		"    ///// ~ debug ~ ///// \n"
-		" >    l     --  Show log output\n"
-		" >  [ESC]   --  Log something\n"
+		" >    q     --  Quit\n"
+		"\n    ///// ~ debug ~ /////\n"
+		" >    l     --  Show logging pane\n"
+		" >  [TAB]   --  Dump timer state\n"
 		;
 
     werase(info_window);
@@ -220,7 +222,7 @@ static int handle_wake(void)
 	}
 
 	// NOTE this will become very common but it's weird at the present
-	LOG_DEBUG("UI wake but nothing to do");
+	LOG_DEBUG("(TODO) UI wake but nothing to do");
 
 	return 0;
 }
@@ -240,13 +242,11 @@ static int handle_key(int x)
 		case '\n':
 		case '\r':
 		case KEY_ENTER:
-			LOG_DEBUG("Invoke split");
-
 			// event_send_cmd(APP_CMD_SPLIT);
-			// --- testing
+			// --- TODO: example secret detailed version
 			pl = "itchy balls";
 			crate.opcode = APP_CMD_SPLIT;
-			crate._payload = -1;
+			crate._origin = 0;
 			event_send(&crate, pl, strlen(pl) + 1);
 			// ---
 			break;
@@ -254,32 +254,33 @@ static int handle_key(int x)
 		case '\b':
 		case 127:
 		case KEY_BACKSPACE:
-			LOG_DEBUG("Invoke <backspace action>");
-
-			// --- testing
-			pl = "super duper califragilistic balls";
-			crate.opcode = APP_CMD_LOAD;
-			crate._payload = -1;
-			event_send(&crate, pl, strlen(pl) + 1);
-			// ---
+			/* Load with no payload is just simple a reset */
+			event_send_cmd(APP_CMD_LOAD);
 			break;
 
-			
+		case '\t':
+		case KEY_STAB:
+			event_send_cmd(APP_CMD_DEBUG);
+			break;
+
+		case 'x':
+			event_send_cmd(APP_CMD_STOP);
+			break;
+
 		case 'h':
-			LOG_DEBUG("Invoke help pane");
+			// LOG_DEBUG("Invoke help pane");
 			ctx.info_view_setting = INFO_VIEW_HELP;
 			info_redraw(ctx.info_title, ctx.info_window);
 			break;
 
 		case 'l':
-			LOG_DEBUG("Invoke debug log pane");
+			// LOG_DEBUG("Invoke debug log pane");
 			ctx.info_view_setting = INFO_VIEW_LOG;
 			info_redraw(ctx.info_title, ctx.info_window);
 			break;
 
 		case 'q':
 			LOG_DEBUG("Invoke quit action");
-
 			event_send_cmd(APP_CMD_QUIT);
 			break;
 
@@ -348,7 +349,7 @@ static int tui_main(int notify_fd)
 		},
 		{
 			.fd = notify_fd,
-			.events = POLLIN // TODO: Investigate canon events for something like this
+			.events = POLLIN
 		},
 		{
 			.fd = ctx.stderr_pipe[0],

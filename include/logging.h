@@ -18,9 +18,10 @@
 
 #include "common.h"
 
-#define LOG_LINE_LEN   256
-#define LOG_THREAD_LEN  24
-#define LOG_HIST_LEN    64
+#define LOG_LINE_LEN       192
+#define LOG_MIN_THREAD_LEN   8
+#define LOG_PREAMBLE_LEN    48  /* time + location + thread */
+#define LOG_HIST_LEN        64
 
 int logging_init(void);
 void logging_shutdown(void);
@@ -31,7 +32,7 @@ char ** logging_ref_scrollback(int rel_lines);
 void logging_unref_scrollback(char *** scrollback_ref); // ref to array of strings
 
 /* Not intended to be called directly, prefer the macros below */
-void __log_message(char const * fmt, ...);
+void __log_message(char const * loc, char const * fmt, ...);
 /* --- */
 
 #define LOG_LEVEL_DEBUG 0
@@ -48,43 +49,42 @@ void __log_message(char const * fmt, ...);
 #define LOG__XSTR(x) #x
 #define LOG__STR(x) LOG__XSTR(x)
 
-#define LOG_STRING(file, line, level, message)                                 \
-	file ":" line " | " level " " message "\n"
+#define LOG_FILE(file, line) file ":" line
+#define LOG_STRING(level, message) "[" level "] " message "\n"
 
 // TODO: __FILE_NAME__ is unique to clang and gcc. We'd need a fall back to
 // support toolchains, if this is a prudent goal.
 #define LOG(T, message)                                                        \
-	{                                                                          \
-		__log_message(                                                         \
-			LOG_STRING(__FILE_NAME__, LOG__STR(__LINE__), #T, message));       \
-	}
+{                                                                              \
+	__log_message(LOG_FILE(__FILE_NAME__, LOG__STR(__LINE__)),                 \
+		LOG_STRING(#T, message));                                              \
+}
 
 #define LOGF(T, fmt, ...)                                                      \
-	{                                                                          \
-		__log_message(                                                         \
-			LOG_STRING(__FILE_NAME__, LOG__STR(__LINE__), #T, fmt),            \
-			__VA_ARGS__);                                                      \
-	}
+{                                                                              \
+	__log_message(LOG_FILE(__FILE_NAME__, LOG__STR(__LINE__)),                 \
+		LOG_STRING(#T, fmt), __VA_ARGS__);                                     \
+}
 
 #if LOG_LEVEL == LOG_LEVEL_DEBUG
-#define LOG_DEBUG(message) LOG([DEBUG], message);
-#define LOG_DEBUGF(fmt, ...) LOGF([DEBUG], fmt, __VA_ARGS__);
+#define LOG_DEBUG(message) LOG(DEBUG, message);
+#define LOG_DEBUGF(fmt, ...) LOGF(DEBUG, fmt, __VA_ARGS__);
 #else
 #define LOG_DEBUG(fmt, ...)
 #define LOG_DEBUGF(fmt, ...)
 #endif
 
 #if LOG_LEVEL <= LOG_LEVEL_INFO
-#define LOG_INFO(message) LOG([INFO], message);
-#define LOG_INFOF(fmt, ...) LOGF([INFO], fmt, __VA_ARGS__);
+#define LOG_INFO(message) LOG(INFO, message);
+#define LOG_INFOF(fmt, ...) LOGF(INFO, fmt, __VA_ARGS__);
 #else
 #define LOG_INFO(message)
 #define LOG_INFOF(fmt, ...)
 #endif
 
 #if LOG_LEVEL <= LOG_LEVEL_WARN
-#define LOG_WARN(message) LOG([WARN], message);
-#define LOG_WARNF(fmt, ...) LOGF([WARN], fmt, __VA_ARGS__);
+#define LOG_WARN(message) LOG(WARN, message);
+#define LOG_WARNF(fmt, ...) LOGF(WARN, fmt, __VA_ARGS__);
 #else
 #define LOG_WARN(message)
 #define LOG_WARNF(fmt, ...)
@@ -93,8 +93,8 @@ void __log_message(char const * fmt, ...);
 // TODO: replacing this one with "ERROR"
 // but both are present right now to let me phase them out
 #if LOG_LEVEL <= LOG_LEVEL_ERROR
-#define LOG_ERR(message) LOG([ERROR], message);
-#define LOG_ERRF(fmt, ...) LOGF([ERROR], fmt, __VA_ARGS__);
+#define LOG_ERR(message) LOG(ERROR, message);
+#define LOG_ERRF(fmt, ...) LOGF(ERROR, fmt, __VA_ARGS__);
 #else
 #define LOG_ERR(message)
 #define LOG_ERRF(fmt, ...)
@@ -102,16 +102,16 @@ void __log_message(char const * fmt, ...);
 ///////
 
 #if LOG_LEVEL <= LOG_LEVEL_ERROR
-#define LOG_ERROR(message) LOG([ERROR], message);
-#define LOG_ERRORF(fmt, ...) LOGF([ERROR], fmt, __VA_ARGS__);
+#define LOG_ERROR(message) LOG(ERROR, message);
+#define LOG_ERRORF(fmt, ...) LOGF(ERROR, fmt, __VA_ARGS__);
 #else
 #define LOG_ERROR(message)
 #define LOG_ERRORF(fmt, ...)
 #endif
 
 #if LOG_LEVEL <= LOG_LEVEL_FATAL
-#define LOG_FATAL(message) LOG([FATAL], message);
-#define LOG_FATALF(fmt, ...) LOGF([FATAL], fmt, __VA_ARGS__);
+#define LOG_FATAL(message) LOG(FATAL, message);
+#define LOG_FATALF(fmt, ...) LOGF(FATAL, fmt, __VA_ARGS__);
 #else
 #define LOG_FATAL(message)
 #define LOG_FATALF(fmt, ...)

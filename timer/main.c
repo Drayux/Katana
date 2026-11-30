@@ -2,6 +2,7 @@
 #include "environment.h"
 
 #include "event.h"
+#include "timer.h"
 #include "ui.h"
 
 #include "plugins/plugin_loading.h"
@@ -41,7 +42,7 @@ static void * ls_auto_splitter(void * arg)
  *
  */
 
-/**
+/*
  * === PROGRAM ENTRY ===
  *
  * Ensure program environment and run mode, then load and initialize any
@@ -55,6 +56,8 @@ int main(int argc, char * argv[])
 
 	int event_op;
 	event_t event;
+	char event_logline[LOG_LINE_LEN];
+	void * event_payload;
 
 	pthread_t ui_thread;
 
@@ -110,57 +113,86 @@ int main(int argc, char * argv[])
 						  // (waiting for settings/cli opts implementation)
 	(void) ui_thread_start(&ui_thread);
 
-	LOG_INFO("Enter main application loop");
+	// FOR NEXT TIME! (after the main event stuff, but before the timer stuff)
+	// The mystery pieces are:
+	// - Clean ways to do the refresh rate -- maybe poll with the timeout?
+	// - Handling the unloaded state / how to load splits at all
+	//   ^^ i.e., is it intuitive to have a filepath passed as event data??
+
+	LOG_DEBUG("->> Enter main application loop");
 	while ((event_op = event_poll(&event)) >= 0) {
-
-
-		// FOR NEXT TIME! (after the main event stuff, but before the timer stuff)
-		// The mystery pieces are:
-		// - Clean ways to do the refresh rate -- maybe poll with the timeout?
-		// - Handling the unloaded state / how to load splits at all
-		//   ^^ i.e., is it intuitive to have a filepath passed as event data??
-		// - Not a mystery, but recall that the gui trivially can compute what time
-		//   to display every frame
-
+		//
+		event_get_logline(event_logline, &event);
+		event_payload = event_ref_payload(&event);
 
 		switch (event_op) {
+			/* -- No-op cases -- */
 			default:
-				LOG_ERRORF("Unsupported main loop event: %d", event_op);
+				LOG_ERRORF("unsupported command (%d) %s", event_op, event_logline);
 				continue;
-			case APP_CMD_NONE:
-				LOG_INFO("Empty app command");
+			case APP_CMD_DEBUG:
+				fprintf(stderr,
+					"TIMER STATE >> %s\n"
+					"\trun time: %u\n"
+					"\tsplit time: %u\n"
+					"\tis_running: %s\n"
+					"\tis_scanning: %s\n",
+					timer_get_state_str(),
+					timestamp_to_seconds(timer_get_time_now()),
+					timestamp_to_seconds(timer_get_split_time_now()),
+					timer_is_running() ? "TRUE" : "FALSE",
+					timer_is_scanning() ? "TRUE" : "FALSE");
+				continue;
 			case APP_CMD_ACCEPT:
+				LOG_DEBUGF("incoming command %s", event_logline);
 				continue; /* thread wake for new IPC connection */
+			case APP_CMD_NONE:
+				LOG_DEBUG("empty app command");
+				continue;
 
+			/* -- Timer state manipulation -- */
 			case APP_CMD_SPLIT:
-				LOG_INFO("Receive split");
+				LOG_INFOF("incoming command %s", event_logline);
+				timer_split_next(event.timestamp);
 				break;
 			case APP_CMD_STOP:
-				LOG_INFO("Receive stop");
+				LOG_INFOF("incoming command %s", event_logline);
+				timer_stop();
 				break;
 			case APP_CMD_LOAD:
-				LOG_INFO("Receive load");
+				LOG_INFOF("incoming command %s", event_logline);
+				timer_init(NULL);
 				break;
 
+			/* -- Program operations -- */
 			case APP_CMD_QUIT:
-				LOG_INFO("Receive quit");
-				goto shutdown;
+				LOG_INFOF("incoming command %s", event_logline);
+				if (timer_is_running()) {
+					// TODO: This might become a UI callback to prompt for
+					// confirmation or something of the sort
+					LOG_DEBUG("quit ignored as timer is running");
+				}
+				else {
+					goto shutdown;
+				}
+		}
+
+		if (event_payload) {
+			// TODO: This output is just for debugging!!
+			// In the future, event payloads may be structs and not NUL-term
+			// strings, so this could be dangerous.
+			LOG_DEBUGF("PAYLOAD: %s", (char *) event_payload);
+			event_unref_payload(&event);
 		}
 
 		/* TODO: try to resolve a command from the autosplitter */
 
-		char * pl = event_ref_payload(&event);
-		if (pl) {
-			fprintf(stderr, "%s\n", pl);
-			event_unref_payload(&event);
-		}
-
-		// TODO: Maybe a temporary interface, shows the TUI prompt for now
+		/* Hint to the UI that something rendered may have changed */
 		ui_notify();
 	}
 
 shutdown:
-	LOG_DEBUG("Leave main application loop");
+	LOG_DEBUG("<<- Leave main application loop");
 
 	/* Wait for joinable threads */
 	ui_thread_shutdown();

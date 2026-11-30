@@ -36,62 +36,14 @@ typedef struct {
 	timer_splits_t * splits;
 } timer_ctx_t;
 
-/* --- */
-
 static timer_ctx_t timer_ctx = { 0 };
 
+/* --- */
 
-/* --- Internal context management --- */
-
-// Releases all dynamic resources
-static void timer_clear(void)
-{
-	NULL_FREE(timer_ctx.splits);
-	memset(&timer_ctx, 0, sizeof(timer_ctx_t));
-}
-
-static timer_splits_t * timer_splits_create(size_t count)
-{
-	size_t alloc_count = count + 1u; // (count > 0) ? count : 1;
-	size_t alloc_size = sizeof(timer_splits_t) + (sizeof(split_t) * alloc_count);
-	timer_splits_t * ret = malloc(alloc_size);
-	ASSERT_ALLOC(ret, NULL);
-
-	memset(ret, 0, alloc_size);
-	while (alloc_count--) {
-		// Reuse the count var to initialize defaults for each split
-		ret->data[alloc_count].skipped = true;
-	}
-	return ret;
-}
-
-static timestamp_t timer_validate_timestamp(timestamp_t transition_ts)
-{
-	if (!transition_ts) {
-		// Timestamp param set to 0 used for "split now"
-		return timestamp_now();
-	}
-
-	if (transition_ts > timer_ctx.start_ts) {
-		LOG_ERRORF("Timestamp goes back in time\n"\
-			"\t-- start timestamp: %ull"\
-			"\t-- split timestamp: %ull",
-			timer_ctx.start_ts, transition_ts);
-		return 0;
-	}
-	return transition_ts;
-}
-
-static void timer_aggregate_pauses(timestamp_t transition_ts)
-{
-	if (timer_ctx.state == TIMER_STATE_PAUSE) {
-		timer_ctx.pause_delta += (transition_ts - timer_ctx.state_ts);
-	}
-	else if (timer_ctx.state == TIMER_STATE_LOAD) {
-		timer_ctx.load_delta += (transition_ts - timer_ctx.state_ts);
-	}
-}
-
+static void timer_clear(void);
+static timer_splits_t * timer_splits_create(size_t count);
+static timestamp_t timer_validate_timestamp(timestamp_t transition_ts);
+static void timer_aggregate_pauses(timestamp_t transition_ts);
 
 /* --- State machine transitions --- */
 
@@ -161,7 +113,7 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 			timer_aggregate_pauses(ts);
 			// fallthrough
 		case TIMER_STATE_ACTIVE:
-			LOG_INFOF("Timer split %u at %ull", idx, ts);
+			LOG_INFOF("Timer split %u at %llu", idx, ts);
 
 			timer_ctx.state_ts = ts;
 
@@ -308,7 +260,7 @@ timer_state_t timer_load(timestamp_t ts)
 			break;
 
 		case TIMER_STATE_LOAD:
-			// Nothing to do if already loading
+			/* Nothing to do if already loading */
 		default:
 			LOG_DEBUG("Timer transition: `load` ignored");
 	}
@@ -340,4 +292,179 @@ timer_state_t timer_stop(void)
 	}
 
 	return timer_ctx.state;
+}
+
+
+/* --- State aggregator helpers --- */
+
+/* TODO: Better naming / a way to specify load/pause-removed time */
+timestamp_t timer_get_time_now(void)
+{
+	timestamp_t now;
+
+	switch(timer_ctx.state) {
+		case TIMER_STATE_INIT:
+		case TIMER_STATE_READY:
+			return (timestamp_t) 0u;
+
+		case TIMER_STATE_ACTIVE:
+			now = timestamp_now();
+			return now - timer_ctx.start_ts;
+
+		/* NOTE: These could be included depending on igt/real time */
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_LOAD:
+
+		/* --- */
+
+		case TIMER_STATE_STOP:
+		case TIMER_STATE_DONE:
+			return timer_ctx.start_ts - timer_ctx.start_ts;
+	}
+	// default
+	return (timestamp_t) 0u;
+}
+/* ^^ TODO: same, brudder */
+timestamp_t timer_get_split_time_now(void)
+{
+	timestamp_t now = timestamp_now();
+	split_t * ref = NULL;
+
+	if (!timer_ctx.splits) {
+		return 0;
+	}
+
+	// TODO: Did I ever assert that the timer will have a valid index?
+	ref = &(timer_ctx.splits->data[timer_ctx.split_idx]);
+
+	return now - ref->split_ts;
+}
+
+/* Returns true if a run is in progress -- Intended use case is a safety net to
+ * not lose current splits if reload or quit is sent by mistake during a run. */
+bool timer_is_running(void)
+{
+	switch(timer_ctx.state) {
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_LOAD:
+			return true;
+
+		case TIMER_STATE_INIT:
+		case TIMER_STATE_READY:
+		case TIMER_STATE_STOP:
+			return false;
+
+		/* TODO: For the DONE case, we might want to save new bests before
+		 * quitting. That is....if I do the same implementation as live/libre-
+		 * split. (Not sure if I want to or not, yet, but the run history
+		 * concept has me inspired.) */
+		case TIMER_STATE_DONE:
+			return false;
+	}
+	// default
+	return false;
+}
+
+/* Returns true if the timer is in a state where the autosplitter should be
+ * scanning memory. Of course, even if the run is active, if no autosplitter
+ * is loaded, then this will return false.
+ *
+ * ^^ TODO: That said, alike is_running, that last notion may be irrelevant
+ * depending on my chosen implementation. Since runs will be defined by their
+ * lua files, there may never exist a time where a run is loaded but a splitter
+ * is not. However, it is still well-defined that runs omit any splitting logic,
+ * but that much can be handled by the presence (or lackthereof) of auto
+ * splitter functions in the game def.
+ * */
+bool timer_is_scanning(void)
+{
+	switch(timer_ctx.state) {
+		case TIMER_STATE_READY:
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_LOAD:
+			return true;
+
+		case TIMER_STATE_INIT:
+		case TIMER_STATE_STOP:
+		case TIMER_STATE_DONE:
+			return false;
+	}
+	// default
+	return false;
+}
+
+// would be a static inline except that we need the global context
+char const * timer_get_state_str(void)
+{
+	switch (timer_ctx.state) {
+		case TIMER_STATE_INIT:
+			return "NEW";
+		case TIMER_STATE_READY:
+			return "READY";
+		case TIMER_STATE_ACTIVE:
+			return "ACTIVE";
+		case TIMER_STATE_PAUSE:
+			return "PAUSED (game pause)";
+		case TIMER_STATE_LOAD:
+			return "PAUSED (game load)";
+		case TIMER_STATE_STOP:
+			return "STOPPED";
+		case TIMER_STATE_DONE:
+			return "RUN FINISHED";
+	}
+	return "UNKNOWN";
+}
+
+
+/* --- Internal context management --- */
+
+// Releases all dynamic resources
+static void timer_clear(void)
+{
+	NULL_FREE(timer_ctx.splits);
+	memset(&timer_ctx, 0, sizeof(timer_ctx_t));
+}
+
+static timer_splits_t * timer_splits_create(size_t count)
+{
+	size_t alloc_count = count + 1u; // (count > 0) ? count : 1;
+	size_t alloc_size = sizeof(timer_splits_t) + (sizeof(split_t) * alloc_count);
+	timer_splits_t * ret = malloc(alloc_size);
+	ASSERT_ALLOC(ret, NULL);
+
+	memset(ret, 0, alloc_size);
+	while (alloc_count--) {
+		// Reuse the count var to initialize defaults for each split
+		ret->data[alloc_count].skipped = true;
+	}
+	return ret;
+}
+
+static timestamp_t timer_validate_timestamp(timestamp_t transition_ts)
+{
+	if (!transition_ts) {
+		// Timestamp param set to 0 used for "split now"
+		return timestamp_now();
+	}
+
+	if (transition_ts < timer_ctx.start_ts) {
+		LOG_WARNF("Timestamp goes back in time\n"
+			"\t-- start timestamp: %llu\n"
+			"\t-- split timestamp: %llu",
+			timer_ctx.start_ts, transition_ts);
+		return 0;
+	}
+	return transition_ts;
+}
+
+static void timer_aggregate_pauses(timestamp_t transition_ts)
+{
+	if (timer_ctx.state == TIMER_STATE_PAUSE) {
+		timer_ctx.pause_delta += (transition_ts - timer_ctx.state_ts);
+	}
+	else if (timer_ctx.state == TIMER_STATE_LOAD) {
+		timer_ctx.load_delta += (transition_ts - timer_ctx.state_ts);
+	}
 }

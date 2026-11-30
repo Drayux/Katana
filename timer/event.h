@@ -10,6 +10,8 @@ typedef struct {
 	//
 	int _seqnum; // track send order (timestamp only for timer state transitions)
 	int _payload; // -1 if none, else an event heap index (internal to event.c)
+	int _origin; // just for debug output, tracks where the event came from
+				 // 0 -> internal (i.e. UI) ; 1 -> IPC
 } event_t;
 
 int event_send(event_t * ev, void * payload, size_t len);
@@ -24,5 +26,6 @@ void event_unref_payload(event_t * ev);
 // event_t * event_create(app_cmd_t opcode);
 //
 int event_poll(event_t * ev_out);
+int event_get_logline(char * logline_out, event_t const * ev);
 int event_init(void);
 void event_shutdown(void);

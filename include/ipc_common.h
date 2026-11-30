@@ -30,6 +30,7 @@ typedef enum {
 	// TODO: The rest of the split commands
 	APP_CMD_SCAN = 128,
 	APP_CMD_ACCEPT,
+	APP_CMD_DEBUG,
 	__APP_CMD_MAX, // TODO: Is this really necessary?
 } app_cmd_t;
 

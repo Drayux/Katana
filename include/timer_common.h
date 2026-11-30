@@ -39,3 +39,12 @@ static inline timestamp_t timestamp_now(void)
 
 	return timespec.tv_sec * 1000000000ll + timespec.tv_nsec;
 }
+
+// returns total number of seconds represented by a given timestamp
+// i.e. one minute thirty -> 90
+// Truncates ms
+static inline unsigned int timestamp_to_seconds(timestamp_t ts)
+{
+	// timestamp in nanoseconds; ns === billion === 9 zeros
+	return ts / 1000000000ll;
+}

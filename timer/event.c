@@ -51,9 +51,9 @@ static struct {
 } ctx;
 
 /* --- Static helpers --- */
-static event_t * read_event(int recv_fd); /* message handler for event pipe */
-static int read_ipc_msg(io_buf_t * const buf); /* message cb for ipc sock */
 static event_heap_entry_t * prepare_payload_buffer(void);
+static event_t * read_event(int recv_fd); /* message handler for event pipe */
+static int _ipcmsg_to_event(io_buf_t * const buf); /* message cb for ipc sock */
 
 /* --- */
 
@@ -159,8 +159,10 @@ int event_send(event_t * ev, void * payload, size_t len)
 
 int event_send_cmd(app_cmd_t opcode)
 {
-	event_t crate; // "prepare the crate for shipment"
+	event_t crate;
+	// "prepare the crate for shipment"
 	crate.opcode = opcode;
+	crate._origin = 0; /* internal event */
 
 	return event_send(&crate, NULL, 0);
 }
@@ -274,7 +276,7 @@ int event_poll(event_t * ev_out)
 	 * submit no events (for example, a "get_timer_state" request.) */
 	if (fds[1].revents) {
 		if (fds[1].revents & POLLIN) {
-			ipc_handle(fds[1].fd, read_ipc_msg);
+			ipc_handle(fds[1].fd, _ipcmsg_to_event);
 			return (int) APP_CMD_ACCEPT; // 129
 		}
 		else {
@@ -316,6 +318,29 @@ int event_poll(event_t * ev_out)
 		ev_out->_payload = -1;
 	}
 	return (int) ev_ref->opcode;
+}
+
+/* caller asserts logline is a buffer of size LOG_LINE_LEN */
+int event_get_logline(char * logline_out, event_t const * ev)
+{
+	char payload_idx_logline[8] = { 0 };
+	int len;
+
+	if (ev->_payload > 0) {
+		sprintf(payload_idx_logline, ":%hd", ev->_payload);
+	}
+
+	memset(logline_out, 0, LOG_LINE_LEN);
+	len = snprintf(logline_out, LOG_LINE_LEN - 1,
+		">> %s [%d%s] (from %s)",
+		app_cmd_to_str(ev->opcode),
+		ev->_seqnum,
+		payload_idx_logline,
+		ev->_origin ? "IPC" : "internal");
+	// ^^ This could be faster with sprintf, but snprintf removes any need for
+	// upkeep if we change LOG_LINE_LEN down the road
+
+	return (int) len >= LOG_LINE_LEN;
 }
 
 /* Prepare event handler loop --
@@ -520,9 +545,22 @@ static event_t * read_event(int recv_fd)
 	return &new_ev;
 }
 
-/* >> io_handler_t function signature << */
-// TODO: this needs some sort of timeout / too many tries mechanism
-static int read_ipc_msg(io_buf_t * const buf)
+/* IPC message -> timer event parser
+ *
+ * >> io_handler_t function signature <<
+ * This function is ran on an io_buffer any time it receives data. Depending on
+ * the transmission from the IPC client, if it sends messages in parts, this
+ * function could be ran multiple times, each time with more data until a
+ * complete message is seen (reported length matches received length.)
+ *
+ * This function also handles non-event IPC messages (status inquiries) as a
+ * side effect of being responsible for determining when a complete message has
+ * been received. It does this by wiping the IO buffer and populating it with
+ * a reply payload and setting the status to IO_REPLY
+ *
+ * TODO: this needs some sort of timeout / too many tries mechanism
+ * */
+static int _ipcmsg_to_event(io_buf_t * const buf)
 {
 	ipc_msg_t inc_msg_hdr = { 0 }; // incoming IPC message
 	ipc_msg_t * inc_msg_full = NULL;
@@ -543,8 +581,8 @@ static int read_ipc_msg(io_buf_t * const buf)
 	total_len = sizeof(ipc_msg_t) + payload_len;
 
 	if (total_len > KATANA_IPC_MAX_PAYLOAD) {
-		// LOG_WARNF("incoming IPC message reported length is too large %lu", total_len);
-		LOG_WARNF("incoming IPC message reported length is too large %u", payload_len);
+		LOG_WARNF("incoming IPC message reported length is too large %u",
+			payload_len);
 		/* Drain the entire buffer */
 		// MAYBE TODO: Drain just this message? Hard to know how much is bad.
 		return -1;
@@ -563,8 +601,16 @@ static int read_ipc_msg(io_buf_t * const buf)
 
 	io_drain((char *) inc_msg_full, buf, total_len);
 
-	// TODO: Check the opcode for a status check or if there's actually an
-	// event to send (branch the following)
+	/* TODO: Check the opcode for a status check or if there's actually an
+	 * event to send (branch the following)
+	 *
+	 * ^^ (dispatch to a function to fill the reply)
+	 *
+	 * ^^ I don't love that this logic will end up here. If we had a local
+	 * ipc unit (i.e. not ipc_common.c) I'd prefer it in there for sure, since
+	 * this is an ipc-level request, never parsing to an event, which
+	 * transmitting and obtaining those is the responsibility of this unit.
+	 * */
 
 	timestamp = (uint64_t) ntohl(inc_msg_full->ts_upper);
 	timestamp = timestamp << 32;
@@ -572,6 +618,7 @@ static int read_ipc_msg(io_buf_t * const buf)
 	//
 	out_ev.timestamp = (timestamp_t) timestamp;
 	out_ev.opcode = ntohs(inc_msg_full->op);
+	out_ev._origin = 1; /* event originated from IPC */
 
 	if (payload_len > 0) {
 		event_send(&out_ev, inc_msg_full->_buf, payload_len);

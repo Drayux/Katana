@@ -237,7 +237,7 @@ static void * log_consumer_loop(void * arg)
 		ASSERT_ALLOC_GOTO(line_buf, consumer_exit);
 	}
 
-	logging_add_reporter("logger"); // self
+	logging_add_reporter("log"); // self
 
 	/* Normally operating, the consumer thread should have near exclusive
 	 * control over the internal state. This "excessive" lock is to prioritize
@@ -632,7 +632,7 @@ int logging_add_reporter(char const * friendly_name)
 
 	/* save the reporter pointer in thread-scoped storage */
 	local_reporter = ref;
-	LOG_DEBUGF("Registered thread %s (%d) with the logger",
+	LOG_DEBUGF("Registered thread `%s` with the logger (id: 0x%X)",
 		friendly_name ? friendly_name : "null", (int) id);
 	return 0;
 
@@ -741,38 +741,72 @@ void logging_unref_scrollback(char *** scrollback_ref)
  *
  * @param[in] fmt The message to print in the log or the format string
  */
-void __log_message(char const * fmt, ...)
+void __log_message(char const * loc, char const * fmt, ...)
 {
 	va_list args;
+
+	size_t location_len;
+	size_t thread_len = 0;
+	size_t max_thread_len = 0; // TODO: slightly misleading variable name
 
 	char msg[LOG_LINE_LEN] = { 0 };
 	size_t msg_len;
 	int status;
 
-	char thread[LOG_THREAD_LEN];
-	size_t thread_len;
-	size_t max_thread_len; // only calculated if needed
-
 	time_t current_time = time(NULL);
 	struct tm * ts = localtime(&current_time);
 
-	/* Format the log message */
-	msg_len = strftime(msg, sizeof(msg), "%Y-%m-%d %H:%M:%S | ", ts);
+	/* Log message timestamp */
+	msg_len = strftime(msg, sizeof(msg), "%Y-%m-%d %H:%M:%S ", ts);
 
 	if (local_reporter && local_reporter->name) {
-		thread_len = snprintf(thread, sizeof(thread), "<%s> ", local_reporter->name);
-		if (thread_len >= sizeof(thread)) {
-			max_thread_len = sizeof(thread) - strlen("<..> ") - 1;
-			thread[0] = '<';
-			strncpy(thread + 1, local_reporter->name, max_thread_len);
-			strcpy(thread + 1 + max_thread_len, "..> ");
+		thread_len = strlen(local_reporter->name);
+		max_thread_len = thread_len + strlen("<> ");
+	}
+	/* Allows extra location room if the thread name is very short */
+	// location_len = LOG_PREAMBLE_LEN - msg_len - (
+		// max_thread_len < LOG_MIN_THREAD_LEN ?
+			// max_thread_len : LOG_MIN_THREAD_LEN
+	// );
+
+	/* Log message thread (reporter) name */
+	if (thread_len > 0) {
+		// -- reuse max_thread_len, old value no longer relevant --
+		max_thread_len = LOG_PREAMBLE_LEN - msg_len - strlen("<> ");
+
+		msg[msg_len++] = '<';
+		//
+		if (max_thread_len < thread_len) {
+			max_thread_len -= 2; // strlen("..")
+			//
+			strncpy(msg + msg_len, local_reporter->name, max_thread_len);
+			msg_len += max_thread_len;
+			//
+			msg[msg_len++] = '.';
+			msg[msg_len++] = '.';
 		}
-		strncpy(msg + msg_len, thread, sizeof(msg) - msg_len - 1);
-		msg_len = strlen(msg);
+		else {
+			strcpy(msg + msg_len, local_reporter->name);
+			msg_len += thread_len;
+		}
+		//
+		msg[msg_len++] = '>';
+		msg[msg_len++] = ' ';
 	}
 
+	/* Log message location (file:line) */
+	// TODO: This will truncate the line number if there isn't room
+	location_len = LOG_PREAMBLE_LEN - msg_len;
+	// strncpy(msg + msg_len, loc, location_len);
+	// msg_len = strlen(msg);
+	msg_len += snprintf(msg + msg_len, location_len, "%s ", loc);
+
+	/* Pad until main log message */
+	memset(msg + msg_len, '-', LOG_PREAMBLE_LEN - msg_len - 1);
+	msg[LOG_PREAMBLE_LEN - 1] = ' ';
+
 	va_start(args, fmt);
-	vsnprintf(msg + msg_len, sizeof(msg) - msg_len - 1, fmt, args);
+	vsnprintf(msg + LOG_PREAMBLE_LEN, sizeof(msg) - LOG_PREAMBLE_LEN - 1, fmt, args);
 	msg_len = strlen(msg);
 	va_end(args);
 
