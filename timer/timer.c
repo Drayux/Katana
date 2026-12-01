@@ -54,25 +54,33 @@ static void timer_aggregate_pauses(timestamp_t transition_ts);
 
 /* --- State machine transitions --- */
 
+/* NOTE: On the supported transitions.
+ *
+ * Some transitions are "optionally" supported (or deliberately not supported)
+ * that would otherwise be valid operations to the timer. Examples include:
+ *  - splitting while the timer is stopped
+ *  - resetting while the timer is running
+ *
+ * My rationale for what should and should not be included is best summarized
+ * as "does this transition have meaning?"
+ *
+ * The challenge is where to draw the line about the roles of the timer.
+ * Generally, the state machine can be quite permissive, and we leave it up to
+ * the frontend's implemention of various safeties. For example, resetting
+ * (loading) from any state is supported, even if we might not *want* to do so
+ * during a PB run. Alas, a front end can poll if the timer is running, and
+ * prompt the user accordingly.
+ *
+ * That said, perhaps we have a haphazard IPC integration that keeps trying to
+ * split, it is also reasonable that the stop state truly means the timer is
+ * stopped, even if this is a "less permissive" operation.
+ */
+
 // Initialize the timer (aka load the splits)
 // TODO: arg is a placeholder for the path once the interface is determined
 timer_state_t timer_init(void * arg)
 {
 	size_t split_count;
-
-	// TODO: Contemplating the appropriate place to block/accept this transition.
-	//
-	// While we don't usually want to reset an active run, should it be the
-	// role of the timer or the UI to prevent this transition? If we want to
-	// prompt the user, for example, the UI could collect a "yes" and then want
-	// to force a reset from the current state.
-	//
-	// In hindsight, this is the *only* timer transition that might need
-	// interference in this way. Quit also takes confirmation, but that much
-	// is certainly a UI function.
-	//
-	// Thus, it may be reasonable to add a "force" option (or transition func)
-	// or otherwise just reset unconditionally.
 
 	switch (timer_ctx.state) {
 		default:
@@ -297,7 +305,7 @@ timer_state_t timer_pause(timestamp_t ts)
 			break;
 
 		case TIMER_STATE_PAUSE:
-			// Nothing to do if already paused
+			/* Nothing to do if already paused */
 		default:
 			LOG_DEBUG("Timer transition: `pause` ignored");
 	}
@@ -380,6 +388,40 @@ timer_state_t timer_stop(void)
 
 
 /* --- State aggregator helpers --- */
+
+// would be a static inline except that we need the global context
+char const * timer_get_state_str(void)
+{
+	char const * state_str = "UNKNOWN";
+
+	pthread_rwlock_rdlock(&timer_lock);
+	switch (timer_ctx.state) {
+		case TIMER_STATE_INIT:
+			state_str = "NEW";
+			break;
+		case TIMER_STATE_READY:
+			state_str = "READY";
+			break;
+		case TIMER_STATE_ACTIVE:
+			state_str = "ACTIVE";
+			break;
+		case TIMER_STATE_PAUSE:
+			state_str = "PAUSED (game pause)";
+			break;
+		case TIMER_STATE_LOAD:
+			state_str = "PAUSED (game load)";
+			break;
+		case TIMER_STATE_STOP:
+			state_str = "STOPPED";
+			break;
+		case TIMER_STATE_DONE:
+			state_str = "RUN FINISHED";
+			break;
+	}
+	pthread_rwlock_unlock(&timer_lock);
+
+	return state_str;
+}
 
 timestamp_t timer_get_time_now(timer_comparison_t comparison)
 {
@@ -558,40 +600,6 @@ bool timer_is_scanning(void)
 	pthread_rwlock_unlock(&timer_lock);
 
 	return is_scanning;
-}
-
-// would be a static inline except that we need the global context
-char const * timer_get_state_str(void)
-{
-	char const * state_str = "UNKNOWN";
-
-	pthread_rwlock_rdlock(&timer_lock);
-	switch (timer_ctx.state) {
-		case TIMER_STATE_INIT:
-			state_str = "NEW";
-			break;
-		case TIMER_STATE_READY:
-			state_str = "READY";
-			break;
-		case TIMER_STATE_ACTIVE:
-			state_str = "ACTIVE";
-			break;
-		case TIMER_STATE_PAUSE:
-			state_str = "PAUSED (game pause)";
-			break;
-		case TIMER_STATE_LOAD:
-			state_str = "PAUSED (game load)";
-			break;
-		case TIMER_STATE_STOP:
-			state_str = "STOPPED";
-			break;
-		case TIMER_STATE_DONE:
-			state_str = "RUN FINISHED";
-			break;
-	}
-	pthread_rwlock_unlock(&timer_lock);
-
-	return state_str;
 }
 
 

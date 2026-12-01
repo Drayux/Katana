@@ -23,12 +23,12 @@ timer_state_t timer_pause(timestamp_t ts);
 timer_state_t timer_load(timestamp_t ts);
 timer_state_t timer_stop(void);
 
+char const * timer_get_state_str(void);
 timestamp_t timer_get_time_now(timer_comparison_t comparison);
 timestamp_t timer_get_split_time_now(void);
 size_t timer_get_split_idx(void);
 bool timer_is_running(void);
 bool timer_is_scanning(void);
-char const * timer_get_state_str(void);
 
 /* TODO: As a feature for more casual players, challenge runs, or just practice,
  * being able to resume from a split would be a nice feature to have. (Paired
