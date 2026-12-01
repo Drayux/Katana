@@ -68,7 +68,9 @@ static io_buf_t * ev_read_buf = NULL;
 
 
 /* Send an event via the internal pipe, can be called by any thread.
- * (Thus the event fd is protected with a lock.) */
+ * (Thus the event fd is protected with a lock.)
+ *
+ * Caller to init ALL PUBLIC event_t fields (i.e., no leading _ ) */
 int event_send(event_t * ev, void * payload, size_t len)
 {
 	event_heap_entry_t * heap_ref = NULL;
@@ -91,10 +93,6 @@ int event_send(event_t * ev, void * payload, size_t len)
 
 	seqnum = atomic_fetch_add(&ev_counter, 1);
 	ev->_seqnum = seqnum;
-
-	if (!ev->timestamp) {
-		ev->timestamp = timestamp_now();
-	}
 
 	if (len && payload) {
 		heap_ref = prepare_payload_buffer();
@@ -159,9 +157,10 @@ int event_send(event_t * ev, void * payload, size_t len)
 
 int event_send_cmd(app_cmd_t opcode)
 {
-	event_t crate;
+	event_t crate = { 0 };
 	// "prepare the crate for shipment"
 	crate.opcode = opcode;
+	crate.timestamp = timestamp_now();
 	crate._origin = 0; /* internal event */
 
 	return event_send(&crate, NULL, 0);

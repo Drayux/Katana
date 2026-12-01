@@ -1,6 +1,7 @@
 #include "common.h"
 
 #include "event.h"
+#include "timer.h" // TODO: This breaks my spruce tree rules
 #include "io_common.h"
 #include "ui.h"
 
@@ -68,7 +69,9 @@ static struct {
 
 /* -- Component helpers -- */
 static void title_set_content(WINDOW * bar_win, const char * title);
+//
 static void info_redraw(WINDOW * info_title, WINDOW * info_window);
+static void timer_redraw(WINDOW * timer_window);
 static void status_redraw(WINDOW * status_window, char * input);
  
 static void layout(void)
@@ -94,7 +97,9 @@ static void layout(void)
 	title_set_content(ctx.timer_title, "KATANA");
 
 	ctx.timer_window = newwin(timer_height, cols, 2 + info_height, 0);
-    scrollok(ctx.timer_window, TRUE);
+	timer_redraw(ctx.timer_window);
+    scrollok(ctx.timer_window, TRUE); // TODO: This might be in the wrong spot
+									  // (Necessary after every redraw??)
 
 	ctx.info_title = newwin(1, cols, 0, 0);
 	ctx.info_window = newwin(info_height, cols, 1, 0);
@@ -199,6 +204,29 @@ static void info_redraw(WINDOW * info_title, WINDOW * info_window)
 	title_set_content(info_title, new_title);
 }
 
+// redraw the entire timer
+static void timer_redraw(WINDOW * timer_window)
+{
+	// TODO: At some point I can make a simple timer_update which only updates
+	// the time, once that layout is defined
+
+	char timer_status[256] = { 0 };
+	size_t len;
+
+	len = snprintf(timer_status, sizeof(timer_status) - 1,
+		"TIMER STATE >> %s [split: %lu]\n"
+			"\tReal Time >> %ld\n"
+			"\tLoad-removed Time >> %ld\n",
+		timer_get_state_str(),
+		timer_get_split_idx(),
+		(long int) timestamp_to_seconds(timer_get_time_now(TIMER_COMP_REAL)),
+		(long int) timestamp_to_seconds(timer_get_time_now(TIMER_COMP_LOAD)));
+
+    werase(timer_window);
+	waddnstr(timer_window, timer_status, len);
+    wnoutrefresh(timer_window);
+}
+
 /* TODO: Not 100% sure on the exchange of data, but there will likely be a form
  * of "status/state" structure made available by the timer. Perhaps it's best
  * to receive this structure and parse accordingly.
@@ -222,8 +250,9 @@ static int handle_wake(void)
 	}
 
 	// NOTE this will become very common but it's weird at the present
-	LOG_DEBUG("(TODO) UI wake but nothing to do");
+	// LOG_DEBUG("(TODO) UI wake but nothing to do");
 
+	timer_redraw(ctx.timer_window);
 	return 0;
 }
 
@@ -246,6 +275,7 @@ static int handle_key(int x)
 			// --- TODO: example secret detailed version
 			pl = "itchy balls";
 			crate.opcode = APP_CMD_SPLIT;
+			crate.timestamp = 0;
 			crate._origin = 0;
 			event_send(&crate, pl, strlen(pl) + 1);
 			// ---
@@ -341,6 +371,7 @@ static int tui_main(int notify_fd)
 {
 	int exit_status = 0;
 	int ready;
+	int timeout;
 
 	struct pollfd fds[] = {
 		{
@@ -361,7 +392,8 @@ static int tui_main(int notify_fd)
         doupdate();
 
 		/* --- Blocking --- */
-		if ((ready = poll(fds, 3, -1)) < 0) {
+		timeout = timer_is_running() ? 100 : -1; // TODO: precision
+		if ((ready = poll(fds, 3, timeout)) < 0) {
 			if (errno == EINTR) {
 				continue;
 			}
@@ -369,6 +401,13 @@ static int tui_main(int notify_fd)
 			goto shutdown;
 		}
 		/* --- */
+		if (ready == 0) {
+			// Poll timeout, do a timer-refresh only
+			timer_redraw(ctx.timer_window);
+			status_redraw(ctx.status, "");
+			continue;
+		}
+
 		if (fds[0].revents & (POLLHUP | POLLERR)) {
 			/* Kill the UI if stdin closes or errors, it would be unresponsive */
 			exit_status = errno;

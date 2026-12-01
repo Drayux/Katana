@@ -1,6 +1,7 @@
 #include "timer.h"
 
 #include <string.h>
+#include <pthread.h>
 
 // Variable length struct so we only need one release
 // splits are 1-indexed -- the final split time will always be stored
@@ -14,7 +15,7 @@
  */
 typedef struct {
 	size_t len;
-	split_t data[];
+	split_t _data[];
 } timer_splits_t;
 
 /* Singleton struct that tracks all timing.
@@ -37,6 +38,12 @@ typedef struct {
 } timer_ctx_t;
 
 static timer_ctx_t timer_ctx = { 0 };
+static pthread_rwlock_t timer_lock = PTHREAD_RWLOCK_INITIALIZER;
+
+/* ^^ NOTE: About this lock. It is used quite sparingly on the assertion that
+ * the timer state is only manipulated by the main thread. Thus, the
+ * transitions need only write lock when changing values and external threads
+ * requesting copies of the state need only read lock. */
 
 /* --- */
 
@@ -48,28 +55,74 @@ static void timer_aggregate_pauses(timestamp_t transition_ts);
 /* --- State machine transitions --- */
 
 // Initialize the timer (aka load the splits)
-// TODO: not sure what the interface should be, arg is a placeholder
+// TODO: arg is a placeholder for the path once the interface is determined
 timer_state_t timer_init(void * arg)
 {
-	(void) arg;
+	size_t split_count;
 
-	size_t split_count = 5; // TODO: just for testing
+	// TODO: Contemplating the appropriate place to block/accept this transition.
+	//
+	// While we don't usually want to reset an active run, should it be the
+	// role of the timer or the UI to prevent this transition? If we want to
+	// prompt the user, for example, the UI could collect a "yes" and then want
+	// to force a reset from the current state.
+	//
+	// In hindsight, this is the *only* timer transition that might need
+	// interference in this way. Quit also takes confirmation, but that much
+	// is certainly a UI function.
+	//
+	// Thus, it may be reasonable to add a "force" option (or transition func)
+	// or otherwise just reset unconditionally.
 
 	switch (timer_ctx.state) {
-		case TIMER_STATE_INIT:
-		case TIMER_STATE_READY:
-		case TIMER_STATE_STOP:
-			LOG_INFO("Initializing timer");
-			timer_clear();
-
-			timer_ctx.splits = timer_splits_create(split_count);
-			if (timer_ctx.splits) {
-				timer_ctx.state = TIMER_STATE_READY;
-			}
-			break;
 		default:
 			LOG_DEBUG("Timer transition: `init` ignored");
+			return timer_ctx.state;
+
+		/* --- */
+
+		case TIMER_STATE_INIT:
+			// placeholder rough-in for the final loading version
+			// if (!arg) {
+				// LOG_WARN("Could not init timer: no game specified");
+			// }
+			// else {
+				// LOG_INFO("Initializing timer with run: %s", arg /* path */);
+				// some_status = some_loader_routine(arg);
+			// }
+			LOG_INFO("Initializing timer");
+			break;
+		case TIMER_STATE_DONE:
+		case TIMER_STATE_READY:
+		case TIMER_STATE_STOP:
+			// placeholder rough-in for the final loading version
+			// if (!arg) {
+				// LOG_INFO("Resetting timer");
+			// }
+			// else {
+				// LOG_INFO("Loading run: %s", arg /* path */);
+				// timer_clear();
+				// some_status = some_loader_routine(arg);
+			// }
+			LOG_INFO("Resetting timer");
+			timer_clear();
+			break;
 	}
+
+	// TODO: Use the interface (that will be) in splits/game/whatever to load
+	// the splits file at the given path.
+	(void) arg;
+	split_count = 5; // TODO: just for testing
+	////////
+
+	pthread_rwlock_wrlock(&timer_lock);
+	//
+	timer_ctx.splits = timer_splits_create(split_count);
+	if (timer_ctx.splits) {
+		timer_ctx.state = TIMER_STATE_READY;
+	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
 
 	return timer_ctx.state;
 }
@@ -82,17 +135,23 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 	/* Validate inputs */
 	if (!timer_ctx.splits) {
 		// Cannot split if splits not initialized
-		LOG_DEBUG("Timer transition: `split` ignored");
+		// TODO: Consider a basic "single-split" timer by default
+		// ^^ alt: "infinite split" where it keeps appending a new split
+		LOG_WARN("Split action ignored: No run loaded!");
 		return timer_ctx.state;
 	}
 	if (idx > timer_ctx.splits->len) {
-		LOG_ERRORF("Cannot split to invalid split number: %u", idx);
+		LOG_WARNF("Cannot split to invalid split number: %u", idx);
 		return timer_ctx.state;
 	}
 	if (!(ts = timer_validate_timestamp(ts))) {
 		return timer_ctx.state;
 	}
 
+	LOG_INFOF("curr split: %d; next split %d", timer_ctx.split_idx, idx);
+
+	pthread_rwlock_wrlock(&timer_lock);
+	//
 	switch (timer_ctx.state) {
 		case TIMER_STATE_READY:
 			LOG_INFO("Timer started");
@@ -125,13 +184,13 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 				// NOW
 
 				// Store the time data at the previous split
-				ref = &(timer_ctx.splits->data[timer_ctx.split_idx]);
+				ref = &(timer_ctx.splits->_data[timer_ctx.split_idx]);
 				ref->split_ts = ts;
 				ref->load_delta = timer_ctx.load_delta;
 				ref->pause_delta = timer_ctx.pause_delta;
 				ref->skipped = false;
 
-				// ref = &(timer_ctx.splits->data[0]);
+				// ref = &(timer_ctx.splits->_data[0]);
 				// ref->split_ts = ts;
 				// ref->load_delta = timer_ctx.load_delta;
 				// ref->pause_delta = timer_ctx.pause_delta;
@@ -142,7 +201,7 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 				/* Normal case, we're advancing our split */
 
 				// Store the time data at the previous split
-				ref = &(timer_ctx.splits->data[timer_ctx.split_idx]);
+				ref = &(timer_ctx.splits->_data[timer_ctx.split_idx]);
 				ref->split_ts = ts;
 				ref->load_delta = timer_ctx.load_delta;
 				ref->pause_delta = timer_ctx.pause_delta;
@@ -152,7 +211,7 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 				/* Splitting backwards, unset all splits between here and the
 				 * new (earlier) index (inclusive) */
 				for (int i = idx; i < timer_ctx.split_idx; ++i) {
-					ref = &(timer_ctx.splits->data[i]);
+					ref = &(timer_ctx.splits->_data[i]);
 					ref->skipped = true;
 				}
 			}
@@ -177,7 +236,7 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 				timer_ctx.start_ts += delta;
 
 				for (int i = 1; i < idx; ++i) {
-					ref = &(timer_ctx.splits->data[i]);
+					ref = &(timer_ctx.splits->_data[i]);
 					ref->split_ts += delta;
 				}
 
@@ -187,13 +246,15 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 				// TODO: For now, I'm ignoring any case where the split does
 				// not match. In the future, this would be best implemented
 				// by skipping splits forward or backwards depending.
-				LOG_DEBUG("Timer transition: `resume` ignored");
+				LOG_DEBUG("Timer transition: `split` ignored (would resume at wrong split)");
 			}
 			break;
 
 		default:
 			LOG_DEBUG("Timer transition: `split` ignored");
 	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
 
 	return timer_ctx.state;
 }
@@ -201,7 +262,7 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 // Helper function to jump to the next split
 timer_state_t timer_split_next(timestamp_t ts)
 {
-	size_t next_split = timer_ctx.split_idx + 1;
+	size_t next_split = timer_ctx.split_idx + 1u;
 
 	/* Validation -- still pass through to consolidate error messages */
 	if (!timer_ctx.splits) {
@@ -222,6 +283,8 @@ timer_state_t timer_pause(timestamp_t ts)
 		return timer_ctx.state;
 	}
 
+	pthread_rwlock_wrlock(&timer_lock);
+	//
 	switch (timer_ctx.state) {
 		case TIMER_STATE_LOAD:
 			/* Aggregate pause/load time, if any */
@@ -238,6 +301,8 @@ timer_state_t timer_pause(timestamp_t ts)
 		default:
 			LOG_DEBUG("Timer transition: `pause` ignored");
 	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
 
 	return timer_ctx.state;
 }
@@ -248,6 +313,8 @@ timer_state_t timer_load(timestamp_t ts)
 		return timer_ctx.state;
 	}
 
+	pthread_rwlock_wrlock(&timer_lock);
+	//
 	switch (timer_ctx.state) {
 		case TIMER_STATE_PAUSE:
 			/* Aggregate pause/load time, if any */
@@ -264,6 +331,8 @@ timer_state_t timer_load(timestamp_t ts)
 		default:
 			LOG_DEBUG("Timer transition: `load` ignored");
 	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
 
 	return timer_ctx.state;
 }
@@ -275,9 +344,22 @@ timer_state_t timer_stop(void)
 {
 	timestamp_t ts = timestamp_now();
 
+	if (timer_ctx.state == TIMER_STATE_STOP) {
+		// TODO: I'm unsure if this is approach I want to go for
+		// implementation -- it begs the same question of role "what is
+		// responsible for manipulating the timer state"
+		//
+		// For now, for the sake of debugging, the stop operation will
+		// toggle the timer.
+		return timer_split(0, timer_ctx.split_idx);
+	}
+
+	pthread_rwlock_wrlock(&timer_lock);
+	//
 	switch (timer_ctx.state) {
 		case TIMER_STATE_PAUSE:
 		case TIMER_STATE_LOAD:
+			//
 			/* Aggregate pause/load time, if any */
 			timer_aggregate_pauses(ts);
 			// fallthrough
@@ -290,6 +372,8 @@ timer_state_t timer_stop(void)
 		default:
 			LOG_DEBUG("Timer transition: `stop` ignored");
 	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
 
 	return timer_ctx.state;
 }
@@ -297,73 +381,148 @@ timer_state_t timer_stop(void)
 
 /* --- State aggregator helpers --- */
 
-/* TODO: Better naming / a way to specify load/pause-removed time */
-timestamp_t timer_get_time_now(void)
+timestamp_t timer_get_time_now(timer_comparison_t comparison)
 {
-	timestamp_t now;
+	timestamp_t timer_time = (timestamp_t) 0u; 
+	timestamp_t removed_total = (timestamp_t) 0u; 
 
+	timestamp_t compare_time;
+
+	pthread_rwlock_rdlock(&timer_lock);
+	//
 	switch(timer_ctx.state) {
 		case TIMER_STATE_INIT:
 		case TIMER_STATE_READY:
-			return (timestamp_t) 0u;
-
-		case TIMER_STATE_ACTIVE:
-			now = timestamp_now();
-			return now - timer_ctx.start_ts;
-
-		/* NOTE: These could be included depending on igt/real time */
-		case TIMER_STATE_PAUSE:
-		case TIMER_STATE_LOAD:
+			pthread_rwlock_unlock(&timer_lock);
+			return (timestamp_t) 0u; // default
 
 		/* --- */
 
 		case TIMER_STATE_STOP:
 		case TIMER_STATE_DONE:
-			return timer_ctx.start_ts - timer_ctx.start_ts;
+			compare_time = timer_ctx.state_ts;
+			break;
+
+		case TIMER_STATE_ACTIVE:
+			compare_time = timestamp_now();
+			break;
+
+		case TIMER_STATE_PAUSE:
+			if (comparison < TIMER_COMP_GAME) {
+				compare_time = timestamp_now();
+			}
+			else {
+				compare_time = timer_ctx.state_ts;
+			}
+			break;
+		case TIMER_STATE_LOAD:
+			if (comparison < TIMER_COMP_LOAD) {
+				compare_time = timestamp_now();
+			}
+			else {
+				compare_time = timer_ctx.state_ts;
+			}
+			break;
 	}
-	// default
-	return (timestamp_t) 0u;
+	switch (comparison) {
+		case TIMER_COMP_GAME:
+			removed_total += timer_ctx.pause_delta;
+			// fallthrough
+		case TIMER_COMP_LOAD:
+			removed_total += timer_ctx.load_delta;
+			// falthrough
+		default:
+			break;
+	}
+	timer_time = compare_time - removed_total - timer_ctx.start_ts;
+	//
+	pthread_rwlock_unlock(&timer_lock);
+
+	return timer_time;
 }
-/* ^^ TODO: same, brudder */
+/* ^^ TODO: add comparison logic */
 timestamp_t timer_get_split_time_now(void)
 {
-	timestamp_t now = timestamp_now();
+	timestamp_t now_ts = timestamp_now();
+	timestamp_t split_ts = (timestamp_t) 0u;
+
+	size_t split_idx;
 	split_t * ref = NULL;
 
+	pthread_rwlock_rdlock(&timer_lock);
+	//
 	if (!timer_ctx.splits) {
+		pthread_rwlock_unlock(&timer_lock);
 		return 0;
 	}
 
-	// TODO: Did I ever assert that the timer will have a valid index?
-	ref = &(timer_ctx.splits->data[timer_ctx.split_idx]);
+	split_idx = timer_ctx.split_idx;
+	if (split_idx == 0) {
+		/* Final split, jump to the end of the list */
+		split_idx = timer_ctx.splits->len + 1;
+	}
 
-	return now - ref->split_ts;
+	while (split_idx) {
+		ref = &(timer_ctx.splits->_data[split_idx - 1]);
+		if (!ref->skipped) {
+			split_ts = ref->split_ts;
+			break;
+		}
+
+		--split_idx;
+	}
+
+	split_ts = split_ts ? split_ts : timer_ctx.start_ts;
+	//
+	pthread_rwlock_unlock(&timer_lock);
+
+	return now_ts - split_ts;
+}
+
+size_t timer_get_split_idx(void)
+{
+	size_t split_idx;
+
+	pthread_rwlock_rdlock(&timer_lock);
+	//
+	split_idx = timer_ctx.split_idx;
+	//
+	pthread_rwlock_unlock(&timer_lock);
+
+	return split_idx;
 }
 
 /* Returns true if a run is in progress -- Intended use case is a safety net to
  * not lose current splits if reload or quit is sent by mistake during a run. */
 bool timer_is_running(void)
 {
+	bool is_running = false; // default
+
+	pthread_rwlock_rdlock(&timer_lock);
 	switch(timer_ctx.state) {
 		case TIMER_STATE_ACTIVE:
 		case TIMER_STATE_PAUSE:
 		case TIMER_STATE_LOAD:
-			return true;
+			is_running = true;
+			break;
 
 		case TIMER_STATE_INIT:
 		case TIMER_STATE_READY:
 		case TIMER_STATE_STOP:
-			return false;
+			is_running = false;
+			break;
 
 		/* TODO: For the DONE case, we might want to save new bests before
 		 * quitting. That is....if I do the same implementation as live/libre-
 		 * split. (Not sure if I want to or not, yet, but the run history
-		 * concept has me inspired.) */
+		 * concept has me inspired to explore alternatives.) */
 		case TIMER_STATE_DONE:
-			return false;
+			is_running = false;
+			break;
 	}
-	// default
-	return false;
+	pthread_rwlock_unlock(&timer_lock);
+
+	return is_running;
 }
 
 /* Returns true if the timer is in a state where the autosplitter should be
@@ -379,42 +538,60 @@ bool timer_is_running(void)
  * */
 bool timer_is_scanning(void)
 {
+	bool is_scanning = false; // default
+
+	pthread_rwlock_rdlock(&timer_lock);
 	switch(timer_ctx.state) {
 		case TIMER_STATE_READY:
 		case TIMER_STATE_ACTIVE:
 		case TIMER_STATE_PAUSE:
 		case TIMER_STATE_LOAD:
-			return true;
+			is_scanning = true;
+			break;
 
 		case TIMER_STATE_INIT:
 		case TIMER_STATE_STOP:
 		case TIMER_STATE_DONE:
-			return false;
+			is_scanning = false;
+			break;
 	}
-	// default
-	return false;
+	pthread_rwlock_unlock(&timer_lock);
+
+	return is_scanning;
 }
 
 // would be a static inline except that we need the global context
 char const * timer_get_state_str(void)
 {
+	char const * state_str = "UNKNOWN";
+
+	pthread_rwlock_rdlock(&timer_lock);
 	switch (timer_ctx.state) {
 		case TIMER_STATE_INIT:
-			return "NEW";
+			state_str = "NEW";
+			break;
 		case TIMER_STATE_READY:
-			return "READY";
+			state_str = "READY";
+			break;
 		case TIMER_STATE_ACTIVE:
-			return "ACTIVE";
+			state_str = "ACTIVE";
+			break;
 		case TIMER_STATE_PAUSE:
-			return "PAUSED (game pause)";
+			state_str = "PAUSED (game pause)";
+			break;
 		case TIMER_STATE_LOAD:
-			return "PAUSED (game load)";
+			state_str = "PAUSED (game load)";
+			break;
 		case TIMER_STATE_STOP:
-			return "STOPPED";
+			state_str = "STOPPED";
+			break;
 		case TIMER_STATE_DONE:
-			return "RUN FINISHED";
+			state_str = "RUN FINISHED";
+			break;
 	}
-	return "UNKNOWN";
+	pthread_rwlock_unlock(&timer_lock);
+
+	return state_str;
 }
 
 
@@ -424,20 +601,22 @@ char const * timer_get_state_str(void)
 static void timer_clear(void)
 {
 	NULL_FREE(timer_ctx.splits);
+	//
 	memset(&timer_ctx, 0, sizeof(timer_ctx_t));
 }
 
 static timer_splits_t * timer_splits_create(size_t count)
 {
-	size_t alloc_count = count + 1u; // (count > 0) ? count : 1;
+	size_t alloc_count = count + 1u;
 	size_t alloc_size = sizeof(timer_splits_t) + (sizeof(split_t) * alloc_count);
 	timer_splits_t * ret = malloc(alloc_size);
 	ASSERT_ALLOC(ret, NULL);
 
 	memset(ret, 0, alloc_size);
+	ret->len = count; // i.e., total alloc len of 4 represents 3 timer splits
 	while (alloc_count--) {
 		// Reuse the count var to initialize defaults for each split
-		ret->data[alloc_count].skipped = true;
+		ret->_data[alloc_count].skipped = true;
 	}
 	return ret;
 }

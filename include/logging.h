@@ -30,6 +30,7 @@ int logging_consumer_stop(void); // optional step: keeps log file open
 int logging_add_reporter(char const * friendly_name);
 char ** logging_ref_scrollback(int rel_lines);
 void logging_unref_scrollback(char *** scrollback_ref); // ref to array of strings
+void logging_color_print(char const * original_msg);
 
 /* Not intended to be called directly, prefer the macros below */
 void __log_message(char const * loc, char const * fmt, ...);

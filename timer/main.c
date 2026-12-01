@@ -113,6 +113,16 @@ int main(int argc, char * argv[])
 						  // (waiting for settings/cli opts implementation)
 	(void) ui_thread_start(&ui_thread);
 
+	/* Prepare the timer */
+	// TODO:
+	//  - load from the path given as a command line option
+	//  - else, load from last known splits
+	// In timer_init(), add a check if splits is NULL. If it is, then the NULL
+	// param here should be a warn and no-op (once I remove the debug code.)
+	// ^^ Else, this denotes a reset of the current splits, so no path is
+	// necessary.
+	// timer_init(NULL);
+
 	// FOR NEXT TIME! (after the main event stuff, but before the timer stuff)
 	// The mystery pieces are:
 	// - Clean ways to do the refresh rate -- maybe poll with the timeout?
@@ -132,16 +142,21 @@ int main(int argc, char * argv[])
 				continue;
 			case APP_CMD_DEBUG:
 				fprintf(stderr,
-					"TIMER STATE >> %s\n"
-					"\trun time: %u\n"
-					"\tsplit time: %u\n"
-					"\tis_running: %s\n"
-					"\tis_scanning: %s\n",
+					"TIMER STATE >> %s [split: %lu]\n"
+						"\trun time (real): %ld\n"
+						// "\trun time (load): %ld\n"
+						"\tsplit time: %ld\n"
+						"\tis_running: %s\n"
+						"\tis_scanning: %s\n",
+					//
 					timer_get_state_str(),
-					timestamp_to_seconds(timer_get_time_now()),
-					timestamp_to_seconds(timer_get_split_time_now()),
+					timer_get_split_idx(),
+					(long int) timestamp_to_seconds(timer_get_time_now(TIMER_COMP_REAL)),
+					// (long int) timestamp_to_seconds(timer_get_time_now(TIMER_COMP_LOAD)),
+					(long int) timestamp_to_seconds(timer_get_split_time_now()),
 					timer_is_running() ? "TRUE" : "FALSE",
-					timer_is_scanning() ? "TRUE" : "FALSE");
+					timer_is_scanning() ? "TRUE" : "FALSE"
+				);
 				continue;
 			case APP_CMD_ACCEPT:
 				LOG_DEBUGF("incoming command %s", event_logline);
@@ -170,7 +185,7 @@ int main(int argc, char * argv[])
 				if (timer_is_running()) {
 					// TODO: This might become a UI callback to prompt for
 					// confirmation or something of the sort
-					LOG_DEBUG("quit ignored as timer is running");
+					LOG_WARN("quit ignored: timer running");
 				}
 				else {
 					goto shutdown;

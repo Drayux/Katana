@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common.h"
 #include <time.h>
 
 /* All time values are stored as unsigned 64-bit integers in ns. */
@@ -10,10 +11,10 @@
 typedef unsigned long long timestamp_t;
 #define TIMESTAMP_MAX ((timestamp_t) -1)
 
-
 /* TODO: This is likely to move before long */
 #include <stdbool.h>
 #include <stddef.h>
+/* --- */
 
 typedef struct {
 	bool skipped; // ignore the following when true (init as true)
@@ -26,7 +27,18 @@ typedef struct {
 	// > type (i.e. main, sub, objective)
 	// > tracked_ts
 } split_t;
-/***/
+
+/* TODO (not sure where best to put this note / this may be wildly unnecessary)
+ * It would be reasonably possible to allow for any number of "paused" states
+ * at the autosplitter writer's discretion, if runners of a game would prefer
+ * to track pause time, versus load time, versus cutscene time, versus whatever
+ * else. --> Implement the pause aggregates with an array instead of enumerated
+ * values. */
+typedef enum {
+	TIMER_COMP_REAL = 0,
+	TIMER_COMP_LOAD, /* Remove time elapsed during loading screens */
+	TIMER_COMP_GAME, /* Remove time elapsed during loading AND pause screens */
+} timer_comparison_t;
 
 // returns the run-absolute timestamp in nanoseconds (1 seconds = 1 billion ns)
 static inline timestamp_t timestamp_now(void)
@@ -43,7 +55,7 @@ static inline timestamp_t timestamp_now(void)
 // returns total number of seconds represented by a given timestamp
 // i.e. one minute thirty -> 90
 // Truncates ms
-static inline unsigned int timestamp_to_seconds(timestamp_t ts)
+static inline time_t timestamp_to_seconds(timestamp_t ts)
 {
 	// timestamp in nanoseconds; ns === billion === 9 zeros
 	return ts / 1000000000ll;

@@ -23,8 +23,9 @@ timer_state_t timer_pause(timestamp_t ts);
 timer_state_t timer_load(timestamp_t ts);
 timer_state_t timer_stop(void);
 
-timestamp_t timer_get_time_now(void);
+timestamp_t timer_get_time_now(timer_comparison_t comparison);
 timestamp_t timer_get_split_time_now(void);
+size_t timer_get_split_idx(void);
 bool timer_is_running(void);
 bool timer_is_scanning(void);
 char const * timer_get_state_str(void);

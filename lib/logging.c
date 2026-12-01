@@ -25,6 +25,17 @@
 #include <time.h>
 #include <unistd.h>
 
+// TODO: Emit stderr messages with color, but do not include these escape
+// sequences in the log file. (This also does not work inside curses.)
+#define ANSI_COLOR_RESET   "\x1b[0m"
+#define ANSI_COLOR_BLUE    "\x1b[34m"
+#define ANSI_COLOR_GREEN   "\x1b[32m"
+#define ANSI_COLOR_YELLOW  "\x1b[33m"
+#define ANSI_COLOR_RED     "\x1b[31m"
+#define ANSI_COLOR_BLACK   "\x1b[90m"
+/* EXAMPLE --
+ * #define LOG_STRING(level, message)
+ * 		ANSI_COLOR_RED "[" level "] " ANSI_COLOR_RESET message "\n" */
 
 /*
  * Implements the main structure for thread-safe logging. Two goals of this
@@ -79,7 +90,10 @@ static inline void _emit_message(char const * const msg)
 	size_t sb_line_len; /* scrollback buf new line length */
 	char * sb_line_ref; /* holder for the working sb line */
 
+	// logging_color_print(msg);
+	// ^^ TODO: This gets captured by curses and the sequences are not escaped :(
 	fprintf(stderr, "%s", msg);
+	///
 
 	if (log_ctx.logfile) {
 		fprintf(log_ctx.logfile, "%s", msg);
@@ -732,6 +746,66 @@ void logging_unref_scrollback(char *** scrollback_ref)
 		free(*scrollback_ref);
 		*scrollback_ref = NULL;
 	}
+}
+
+/* Injects ANSI coloring to any log line emitted to stderr.
+ *
+ * NOTE: This implementation "feels" a bit flawed, "searching" for the level
+ * string, and then inserting this sequence is a lot of extra processing just
+ * for some pretty colors. That said, we do not want these sequences in the
+ * log file, nor do we want them in the scrollback as curses ignores them.
+ *
+ * Caller to assert that a non-empty log message is well-formatted.
+ */
+void logging_color_print(char const * original_msg)
+{
+	char fancy_msg[LOG_PREAMBLE_LEN + 20] = { 0 };
+	size_t msg_offset = LOG_PREAMBLE_LEN;
+	char const * telescope;
+
+	if (!original_msg || strlen(original_msg) <= LOG_PREAMBLE_LEN) {
+		return;
+	}
+
+	memcpy(fancy_msg, original_msg, LOG_PREAMBLE_LEN);
+	telescope = original_msg + LOG_PREAMBLE_LEN + 1; // first letter of [INFO], [DEBUG], etc
+													 //                  ^       ^
+
+	/* NOTE: This cuts a lot of corners
+	 * TODO: Perhaps at least derive the strings from the header so that
+	 * changing them requires modification to only one location. */
+	switch (*telescope) {
+		case 'D':
+			strcpy(fancy_msg + msg_offset,
+				ANSI_COLOR_BLUE "[DEBUG]" ANSI_COLOR_RESET);
+			telescope += 6;
+			break;
+		case 'I':
+			strcpy(fancy_msg + msg_offset,
+				ANSI_COLOR_GREEN "[INFO]" ANSI_COLOR_RESET);
+			telescope += 5;
+			break;
+		case 'W':
+			strcpy(fancy_msg + msg_offset,
+				ANSI_COLOR_YELLOW "[WARN]" ANSI_COLOR_RESET);
+			telescope += 5;
+			break;
+		case 'E':
+			strcpy(fancy_msg + msg_offset,
+				ANSI_COLOR_RED "[ERROR]" ANSI_COLOR_RESET);
+			telescope += 6;
+			break;
+		case 'F':
+			strcpy(fancy_msg + msg_offset,
+				ANSI_COLOR_BLACK "[FATAL]" ANSI_COLOR_RESET);
+			telescope += 6;
+			break;
+		default:
+			telescope -= 1;
+			break;
+	}
+
+	fprintf(stderr, "%s%s", fancy_msg, telescope);
 }
 
 /**
