@@ -15,7 +15,6 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -66,6 +65,7 @@ static struct {
 	char ** scrollback;
 	ssize_t scrollback_idx; // Negative indicates buffer is full, so we've looped
 	reporter_t * reporters; // Linked list, always ends in an "empty" tail
+	atomic_bool color_output;
 } log_ctx = { 0 };
 
 /* GLOBAL THREAD CONTEXT */
@@ -90,10 +90,12 @@ static inline void _emit_message(char const * const msg)
 	size_t sb_line_len; /* scrollback buf new line length */
 	char * sb_line_ref; /* holder for the working sb line */
 
-	// logging_color_print(msg);
-	// ^^ TODO: This gets captured by curses and the sequences are not escaped :(
-	fprintf(stderr, "%s", msg);
-	///
+	if (atomic_load(&log_ctx.color_output)) {
+		logging_color_print(msg);
+	}
+	else {
+		fprintf(stderr, "%s", msg);
+	}
 
 	if (log_ctx.logfile) {
 		fprintf(log_ctx.logfile, "%s", msg);
@@ -405,6 +407,7 @@ int logging_init(void)
     pthread_mutexattr_destroy(&lock_attr);
 
 	atomic_store(&log_ctx.active, false);
+	atomic_store(&log_ctx.color_output, true);
 	log_ctx.logfile = NULL;
 	log_ctx.scrollback = NULL;
 	log_ctx.reporters = NULL;
@@ -482,7 +485,10 @@ void logging_shutdown(void)
 	if (scrollback_ref) {
 		for (int idx = 0; idx < LOG_HIST_LEN; ++idx) {
 			/* Every entry is asserted a valid allocation or NULL */
-			NULL_FREE(scrollback_ref[idx]);
+			// NULL_FREE(scrollback_ref[idx]);
+			if (scrollback_ref[idx]) {
+				free(scrollback_ref[idx]);
+			}
 		}
 	}
 
@@ -704,14 +710,6 @@ char ** logging_ref_scrollback(int rel_lines)
 	adjusted_sb = calloc(rel_lines + 1, sizeof(char *));
 	ASSERT_ALLOC_GOTO(adjusted_sb, ref_scrollback_fail);
 
-	// Slow version to assure correctness (TODO: remove once tested)
-	// for (int i = 0; i < rel_lines; ++i) {
-		// adjusted_sb[i] = log_ctx.scrollback[(sb_idx + i) % LOG_HIST_LEN];
-		// if (adjusted_sb[i] == NULL) {
-			// break;
-		// }
-	// }
-
 	if (sb_idx + rel_lines > LOG_HIST_LEN) {
 		size_t lines_to_end = LOG_HIST_LEN - sb_idx;
 		/* oldest requested message -> end of SB circular buffer */
@@ -746,6 +744,17 @@ void logging_unref_scrollback(char *** scrollback_ref)
 		free(*scrollback_ref);
 		*scrollback_ref = NULL;
 	}
+}
+
+size_t logging_get_scrollback_idx(void)
+{
+	ssize_t sb_idx;
+
+	pthread_mutex_lock(&log_ctx.lock);
+	sb_idx = log_ctx.scrollback_idx + LOG_HIST_LEN;
+	pthread_mutex_unlock(&log_ctx.lock);
+
+	return (size_t) sb_idx % LOG_HIST_LEN;
 }
 
 /* Injects ANSI coloring to any log line emitted to stderr.
@@ -806,6 +815,11 @@ void logging_color_print(char const * original_msg)
 	}
 
 	fprintf(stderr, "%s%s", fancy_msg, telescope);
+}
+
+void logging_set_color_output(bool enabled)
+{
+	atomic_store(&log_ctx.color_output, enabled);
 }
 
 /**

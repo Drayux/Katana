@@ -20,18 +20,19 @@ typedef enum {
 	APP_CMD_ERROR = -1,
 	APP_CMD_NONE = 0, // poll timeout (maybe, this is a TODO idea)
 	APP_CMD_QUIT,     // issues a quit command (might not exit right away)
+	APP_CMD_LOAD,
+	APP_CMD_SAVE,
+	APP_CMD_CANCEL,   // aka "stop"
 	APP_CMD_START,
 	APP_CMD_SPLIT,
 	APP_CMD_SKIP,
 	APP_CMD_UNDO,
-	APP_CMD_STOP,
-	APP_CMD_LOAD,
-	APP_CMD_SAVE,
 	// TODO: The rest of the split commands
 	APP_CMD_SCAN = 128,
 	APP_CMD_ACCEPT,
 	APP_CMD_DEBUG,
-	__APP_CMD_MAX, // TODO: Is this really necessary?
+	//
+	__APP_CMD_MAX, // TODO: Is this necessary?
 } app_cmd_t;
 
 /* ^^ TODO -- considering the alternative:
@@ -87,6 +88,12 @@ static inline char const * app_cmd_to_str(app_cmd_t cmd)
 			return "NONE";
 		case APP_CMD_QUIT:
 			return "QUIT";
+		case APP_CMD_LOAD:
+			return "LOAD";
+		case APP_CMD_SAVE:
+			return "SAVE";
+		case APP_CMD_CANCEL:
+			return "CANCEL";
 		case APP_CMD_START:
 			return "START";
 		case APP_CMD_SPLIT:
@@ -95,12 +102,6 @@ static inline char const * app_cmd_to_str(app_cmd_t cmd)
 			return "SKIP";
 		case APP_CMD_UNDO:
 			return "UNDO";
-		case APP_CMD_STOP:
-			return "STOP";
-		case APP_CMD_LOAD:
-			return "LOAD";
-		case APP_CMD_SAVE:
-			return "SAVE";
 
 		default:
 			return "INVALID";

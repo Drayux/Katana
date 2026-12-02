@@ -17,11 +17,12 @@ typedef enum {
 // be incremented and NOT the pause delta
 
 timer_state_t timer_init(void * arg);
+timer_state_t timer_cancel(void);
+timer_state_t timer_start(timestamp_t ts);
 timer_state_t timer_split(timestamp_t ts, size_t idx);
 timer_state_t timer_split_next(timestamp_t ts);
-timer_state_t timer_pause(timestamp_t ts);
-timer_state_t timer_load(timestamp_t ts);
-timer_state_t timer_stop(void);
+timer_state_t timer_pause_game(timestamp_t ts); // TODO naming (probably make a parent timer_pause())
+timer_state_t timer_pause_load(timestamp_t ts); // ^^
 
 char const * timer_get_state_str(void);
 timestamp_t timer_get_time_now(timer_comparison_t comparison);
@@ -42,9 +43,9 @@ static inline timer_state_t timer_split_next_now(void)
 }
 static inline timer_state_t timer_pause_now(void)
 {
-	return timer_pause(0);
+	return timer_pause_game(0);
 }
 static inline timer_state_t timer_load_now(void)
 {
-	return timer_load(0);
+	return timer_pause_load(0);
 }

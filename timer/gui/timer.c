@@ -71,7 +71,7 @@ void timer_start_split(LSAppWindow * win)
  *
  * @param win The LibreSplit window
  */
-void timer_start(LSAppWindow * win)
+void timer_start_window(LSAppWindow * win)
 {
 	if (!win->timer)
 		return;

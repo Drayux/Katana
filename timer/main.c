@@ -170,9 +170,9 @@ int main(int argc, char * argv[])
 				LOG_INFOF("incoming command %s", event_logline);
 				timer_split_next(event.timestamp);
 				break;
-			case APP_CMD_STOP:
+			case APP_CMD_CANCEL:
 				LOG_INFOF("incoming command %s", event_logline);
-				timer_stop();
+				timer_cancel();
 				break;
 			case APP_CMD_LOAD:
 				LOG_INFOF("incoming command %s", event_logline);

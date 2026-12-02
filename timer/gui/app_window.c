@@ -724,7 +724,7 @@ gboolean ls_app_window_step(gpointer data)
 
 		if (atomic_load(&auto_splitter_enabled)) {
 			if (atomic_load(&call_start)) {
-				timer_start(win);
+				timer_start_window(win);
 				atomic_store(&call_start, 0);
 			}
 			if (atomic_load(&call_split)) {

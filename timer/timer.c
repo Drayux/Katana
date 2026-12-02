@@ -135,10 +135,117 @@ timer_state_t timer_init(void * arg)
 	return timer_ctx.state;
 }
 
+/* NOTE: This does not take a timestamp as tracking adjustments has no meaning
+ * here. While somewhat troublesome, it is still possible to resume from this
+ * state by shifting every timestamp by the difference of time elapsed between
+ * stopping and resuming "as though it was never stopped" an offset delta
+ * is present on both sides of the equation.
+ *
+ * Generally, this exists only an intermediate state for run resets. */
+timer_state_t timer_cancel(void)
+{
+	timestamp_t ts = timestamp_now();
+
+	pthread_rwlock_wrlock(&timer_lock);
+	//
+	switch (timer_ctx.state) {
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_LOAD:
+			//
+			/* Aggregate pause/load time, if any */
+			timer_aggregate_pauses(ts);
+			// fallthrough
+		case TIMER_STATE_ACTIVE:
+			LOG_INFO("Timer stopped");
+			timer_ctx.state_ts = ts;
+			timer_ctx.state = TIMER_STATE_STOP;
+			break;
+
+		default:
+			LOG_DEBUG("Timer transition: `stop` ignored");
+	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
+
+	return timer_ctx.state;
+}
+
+/* Refer to timer_cancel(), resumes the timer when stopped
+ *
+ * TODO: Considering tweaking this function's role to shift an entire run as
+ * though it started at X timestamp. (For a resume like this, the `ts` param
+ * would go from `shift_delta = ts - state_ts` to `shift_delta = ts - start_ts`
+ * Thus, to resume a stop, this would be called with now - (state_ts - start_ts)
+ */
+timer_state_t timer_start(timestamp_t ts)
+{
+	split_t * ref = NULL;
+	long long delta = 0; // for restoring a stopped timer
+	size_t split_idx;
+
+	pthread_rwlock_wrlock(&timer_lock);
+	//
+	if (timer_ctx.state == TIMER_STATE_READY) {
+		// TODO: Check for pause / load condition immediately
+		// These auto splitter functions until the timer is running, but
+		// some games may start real time from a load screen or cutscene
+
+		LOG_INFO("Timer started");
+		timer_ctx.state = TIMER_STATE_ACTIVE;
+		timer_ctx.start_ts = ts;
+		timer_ctx.state_ts = ts;
+		timer_ctx.split_idx = 1;
+	}
+	else if (timer_ctx.state == TIMER_STATE_STOP) {
+		LOG_INFO("Restoring stopped timer");
+		split_idx = timer_ctx.split_idx;
+
+		delta = (long long) (ts - timer_ctx.state_ts);
+		/* Underflow technicaly OK, the math still works; problems arise if the new
+		 * base timestamp is so high that the split timestamps overflow.
+		 *
+		 * Pretend 4-bit values for this example, and our run is:
+		 *  - start: 1
+		 *  - sp2: 3
+		 *  - sp3: 4
+		 * new_ts: 12, old_ts: 1 (unsigned)
+		 * 12 - 1 = 11 (-5 signed)
+		 *  //
+		 *  1 + -5 = -4 -> 12 = 1 + 11
+		 *  3 + -5 = -2 -> 14 = 3 + 11
+		 *  4 + -5 = -1 -> 15 = 4 + 11
+		 *
+		 * The other way works too:
+		 *  - start: 12
+		 *  - sp2: 14
+		 *  - sp3: 15
+		 * new_ts: 1, old_ts: 12 (unsigned)
+		 * 1 - 12 = -11 (but -11 cannot exist in 4 bytes, so it becomes 5)
+		 *  //
+		 *  12 + 5 = 17 -> 1
+		 *  14 + 5 = 19 -> 3
+		 *  15 + 5 = 20 -> 4
+		 */
+
+		timer_ctx.start_ts += delta;
+		for (int i = 1; i < split_idx; ++i) {
+			ref = &(timer_ctx.splits->_data[i]);
+			ref->split_ts += delta;
+		}
+		timer_ctx.state = TIMER_STATE_ACTIVE;
+	}
+	else {
+		LOG_DEBUG("Timer transition: `start` ignored");
+	}
+	//
+	pthread_rwlock_unlock(&timer_lock);
+
+	return timer_ctx.state;
+}
+
 timer_state_t timer_split(timestamp_t ts, size_t idx)
 {
 	split_t * ref = NULL;
-	timestamp_t delta = 0; // for resuming from stop state
 
 	/* Validate inputs */
 	if (!timer_ctx.splits) {
@@ -161,19 +268,6 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 	pthread_rwlock_wrlock(&timer_lock);
 	//
 	switch (timer_ctx.state) {
-		case TIMER_STATE_READY:
-			LOG_INFO("Timer started");
-			timer_ctx.state = TIMER_STATE_ACTIVE;
-			timer_ctx.start_ts = ts;
-			timer_ctx.state_ts = ts;
-			timer_ctx.split_idx = idx;
-
-			// TODO: Check for pause / load condition immediately
-			// These auto splitter functions until the timer is running, but
-			// some games may start real time from a load screen or cutscene
-
-			break;
-
 		case TIMER_STATE_PAUSE:
 		case TIMER_STATE_LOAD:
 			/* Aggregate pause/load time, if any */
@@ -230,34 +324,6 @@ timer_state_t timer_split(timestamp_t ts, size_t idx)
 			timer_ctx.split_idx = idx;
 			break;
 
-		case TIMER_STATE_STOP:
-			/* Resuming a stopped timer is a bit troublesome.
-			 * Since the timer isn't running, we don't want to track "stopped
-			 * time" the same as a pause or load. Instead, we'll adjust the
-			 * start time and split timestamps by the stop delta as though it
-			 * was never stopped to begin with. */
-
-			LOG_INFO("Timer resuming");
-
-			if (idx == timer_ctx.split_idx) {
-				delta = ts - timer_ctx.state_ts;
-				timer_ctx.start_ts += delta;
-
-				for (int i = 1; i < idx; ++i) {
-					ref = &(timer_ctx.splits->_data[i]);
-					ref->split_ts += delta;
-				}
-
-				timer_ctx.state = TIMER_STATE_ACTIVE;
-			}
-			else {
-				// TODO: For now, I'm ignoring any case where the split does
-				// not match. In the future, this would be best implemented
-				// by skipping splits forward or backwards depending.
-				LOG_DEBUG("Timer transition: `split` ignored (would resume at wrong split)");
-			}
-			break;
-
 		default:
 			LOG_DEBUG("Timer transition: `split` ignored");
 	}
@@ -285,7 +351,7 @@ timer_state_t timer_split_next(timestamp_t ts)
 	return timer_split(ts, next_split);
 }
 
-timer_state_t timer_pause(timestamp_t ts)
+timer_state_t timer_pause_game(timestamp_t ts)
 {
 	if (!(ts = timer_validate_timestamp(ts))) {
 		return timer_ctx.state;
@@ -315,7 +381,7 @@ timer_state_t timer_pause(timestamp_t ts)
 	return timer_ctx.state;
 }
 
-timer_state_t timer_load(timestamp_t ts)
+timer_state_t timer_pause_load(timestamp_t ts)
 {
 	if (!(ts = timer_validate_timestamp(ts))) {
 		return timer_ctx.state;
@@ -338,47 +404,6 @@ timer_state_t timer_load(timestamp_t ts)
 			/* Nothing to do if already loading */
 		default:
 			LOG_DEBUG("Timer transition: `load` ignored");
-	}
-	//
-	pthread_rwlock_unlock(&timer_lock);
-
-	return timer_ctx.state;
-}
-
-// No timestamp param for this one since pausing the timer itself is relatively
-// discouraged. For runs that allow pausing, game pause is preferred.
-// This is mostly just an intermediate state for run resets
-timer_state_t timer_stop(void)
-{
-	timestamp_t ts = timestamp_now();
-
-	if (timer_ctx.state == TIMER_STATE_STOP) {
-		// TODO: I'm unsure if this is approach I want to go for
-		// implementation -- it begs the same question of role "what is
-		// responsible for manipulating the timer state"
-		//
-		// For now, for the sake of debugging, the stop operation will
-		// toggle the timer.
-		return timer_split(0, timer_ctx.split_idx);
-	}
-
-	pthread_rwlock_wrlock(&timer_lock);
-	//
-	switch (timer_ctx.state) {
-		case TIMER_STATE_PAUSE:
-		case TIMER_STATE_LOAD:
-			//
-			/* Aggregate pause/load time, if any */
-			timer_aggregate_pauses(ts);
-			// fallthrough
-		case TIMER_STATE_ACTIVE:
-			LOG_INFO("Timer stopped");
-			timer_ctx.state_ts = ts;
-			timer_ctx.state = TIMER_STATE_STOP;
-			break;
-
-		default:
-			LOG_DEBUG("Timer transition: `stop` ignored");
 	}
 	//
 	pthread_rwlock_unlock(&timer_lock);

@@ -57,6 +57,8 @@ static struct {
 	atomic_bool active;
 
 	int stderr_pipe[2];
+	int stderr_dup;
+	size_t sb_idx; // tracks the last log line on stderr before UI takeover
 
 	WINDOW * timer_title;
 	WINDOW * timer_window;
@@ -294,7 +296,7 @@ static int handle_key(int x)
 			break;
 
 		case 'x':
-			event_send_cmd(APP_CMD_STOP);
+			event_send_cmd(APP_CMD_CANCEL);
 			break;
 
 		case 'h':
@@ -334,8 +336,13 @@ static int tui_init(void)
 	if (pipe(ctx.stderr_pipe) < 0) {
         return -1;
 	}
+	ctx.stderr_dup = dup(STDERR_FILENO);
+	ctx.sb_idx = logging_get_scrollback_idx();
+	logging_set_color_output(false);
+	fflush(stderr);
+	// TODO (probably) error handling if these fail
 	dup2(ctx.stderr_pipe[1], STDERR_FILENO);
-	// fflush(stderr);
+	close(ctx.stderr_pipe[1]);
 
 	atomic_store(&ctx.active, true);
 
@@ -478,10 +485,19 @@ shutdown:
 	 * defer the app command to the base UI thread. */
 
     endwin();
-	/* ^^ TODO after the UI closes, it might be worthwhile to dump any output
-	 * log back to the terminal. If the scrollback is full, a
-	 *  --- LOG TRUNCATED DURING TUI ---
-	 * line would be acceptable before dumping what remains. */
+
+	logging_set_color_output(true);
+	dup2(ctx.stderr_dup, STDERR_FILENO);
+	close(ctx.stderr_dup);
+	/* -- stderr restored */
+
+	/* NOTE: This is not "perfect" in its current form: it is possible that
+	 * a log message is emitted just after we capture the index but before
+	 * we takeover stderr, which would result in a "double print" */
+	LOG_DEBUGF("TODO: Re-emit scrollback to stderr for the lines we captured "
+		"(from idx: %llu)", ctx.sb_idx);
+	/* ^^ TODO if scroll back is truncated, include the following:
+	 *  --- LOG TRUNCATED DURING TUI --- */
 
 	return exit_status;
 }

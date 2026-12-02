@@ -18,6 +18,9 @@
 
 #include "common.h"
 
+#include <stdbool.h>
+#include <stddef.h>
+
 #define LOG_LINE_LEN       192
 #define LOG_MIN_THREAD_LEN   8
 #define LOG_PREAMBLE_LEN    48  /* time + location + thread */
@@ -30,7 +33,9 @@ int logging_consumer_stop(void); // optional step: keeps log file open
 int logging_add_reporter(char const * friendly_name);
 char ** logging_ref_scrollback(int rel_lines);
 void logging_unref_scrollback(char *** scrollback_ref); // ref to array of strings
+size_t logging_get_scrollback_idx(void);
 void logging_color_print(char const * original_msg);
+void logging_set_color_output(bool enabled);
 
 /* Not intended to be called directly, prefer the macros below */
 void __log_message(char const * loc, char const * fmt, ...);

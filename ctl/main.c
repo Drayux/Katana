@@ -153,8 +153,8 @@ int main(int argc, char * argv[])
 		cmd_msg = create_cmd_msg(APP_CMD_LOAD);
 	}
 	else if (strcmp(cmd, "cancel") == 0) {
-		// valid_arg = sendToLibreSplit(APP_CMD_STOP);
-		cmd_msg = create_cmd_msg(APP_CMD_STOP);
+		// valid_arg = sendToLibreSplit(APP_CMD_CANCEL);
+		cmd_msg = create_cmd_msg(APP_CMD_CANCEL);
 	}
 	else if (strcmp(cmd, "undo") == 0) {
 		// valid_arg = sendToLibreSplit(APP_CMD_UNDO);
