@@ -3,20 +3,38 @@
 #include "common.h"
 #include "timer_common.h"
 
-typedef enum {
-	TIMER_STATE_INIT = 0,
-	TIMER_STATE_READY,
-	TIMER_STATE_ACTIVE, // aka "running"
-	TIMER_STATE_PAUSE, // tracks manual pauses
-	TIMER_STATE_LOAD, // tracks load time
-	TIMER_STATE_STOP, // timer not running, mid-run
-	TIMER_STATE_DONE,
-} timer_state_t;
-// NOTE: (not sure where to put this yet, probably with the autosplitter loop) 
-// Load time takes precedence. AKA if both are "true" then the load delta will
-// be incremented and NOT the pause delta
+
+
+// FOR NEXT TIME -- Things left to do.
+// - Consolidating the the PAUSE / LOAD states to just pause and a "pause reason" (int ^^ )
+// - ^^ No "resume from pause" state transition yet lmao
+// - Start countdown can be implemented with timer_start by splitting into the future
+//   but the display won't update until we're running, which might be weird
+// - No idea how to handle game clock as a timer source (in the current design)
+// - Thinking about changing the split times to be relative to run start (instead of absolute)
+// - Split to arbitrary index doesn't quite make sense...maybe?
+//   > Usually you would skip instead of split if you already missed the end,
+//     bumping the timing out into the next split. Right now we save this split
+//     and then jump to the arbitrary index, skipping what's in the middle. I 
+//     think I like this for autosplitters (think unordered subsplits or randomizers)
+//     but it should be well-documented if this is intentional (and I also need
+//     a separate "skip" function.)
+// - ^^ For either part of this, I probably need to track the "previous split time"
+//   with each split so we don't have apparently massive time losses.
+//   > (Though, this might be a funny effect for a randomizer run.)
+// - A split to the same index can be treated as a time override rather than a no-op
+// - Considering a "bonus" split at index 0
+//   > Right now, we start a run with the split index set to 1, and its
+//     "comparison split" is zeroed-out at index 0. It would be trivially possible
+//     to start the run at index 0 (preserving the "don't render any selected
+//     split line" rule) and then at our first split event, we jump to split 1
+//     and start its time from there. This could be handy for games that start
+//     with big cutscenes, but its benefit would depend on the rules of the run.
+
+
 
 timer_state_t timer_init(void * arg);
+timer_state_t timer_clear(void);
 timer_state_t timer_cancel(void);
 timer_state_t timer_start(timestamp_t ts);
 timer_state_t timer_split(timestamp_t ts, size_t idx);
