@@ -28,53 +28,31 @@ typedef struct {
 
 typedef struct {
 	timer_state_t state;
-	timer_source_t now; /* <-- function pointer */
+
+	timedelta_t start_offset;  // start offset (aka 'delay'
+	/* ^^ essentially, this is what to use as the initial timer value.
+	 * -- positive value => timer starts in the negatives */
+	// ^^ TODO: consider moving this to a separate "timer settings" component
+	timedelta_t source_offset; // defines source time 'zero' (internal)
+	/* ^^ run start (minus start_offset) if relative time source;
+	 *   game time (absolute source) left at 0 or source_offset setting
+	 *   > TODO: This is a bit of a weird one because it can technically just
+	 *     be handled in the game_time() splitter function rather than a setting
+	 *     Thus, this (public) interface might become something alike
+     *     >>> function(mem_pattern, precision, offset) */
+
+	/* ^^ TODO: How should the 'zero split' work with this? */
+
+	timestamp_t run_ts; /* system monotonic time at run start */
+	// ^^ TODO: consider long-term (system restart in the middle) runs
+
+	timer_pause_t pause_delta;
+	timestamp_t pause_ts; /* source time of the latest pause transition */
 
 	size_t split_idx; // current split (in progress)
 	timer_splits_t * splits;
+	timer_source_t time_now; /* function pointer: provides 'source time' */
 
-	/* TODO: This should be easy but I'm convoluting it.
-	 *
-	 * Trivial effect is timer source is just a wall clock, so if I start at
-	 * 3:14pm, first split at 3:20, second at 3:31, etc. Then it's easy to calc
-	 * times for each split: 20 - 14 = 6 minutes; 31 - 20 = 9 minutes.
-	 *
-	 * Game time *should* work the same way, maybe the clock starts when the
-	 * game is opened, so start the run at 143 seconds, split at 409, etc.
-	 * Alternatively, run starts when game timer starts, so it's a nice 0 :)
-	 *
-	 * But something like RE2R has the opposite effect. The game time is some
-	 * 47 seconds when we actually start the timer, but we want to capture that.
-	 * Essentially, we want the reverse: instead of capturing the start when
-	 * we start, we want to manually specify the start ts as 0 before the run
-	 * begins.
-	 *
-	 * I think this is only hard because I'm assuming a mirrored design to
-	 * livesplit. In a way, the start timestamp is the start offset, it's just
-	 * dynamically set instead of manually set. (It's certainly possible to use
-	 * either, my fear is certainly rooted in keeping this user-friendly.) In
-	 * this way, the offset could be "offset relative to game time" and always
-	 * start at 0. So RE2R would be 0 start and 0 offset.
-	 * ^^ Scratch that?? If I consider the "start ts" itself the "start offset"
-	 * then I can consider the run to always """start""" at zero, consistent
-	 * with the data stored in splits.
-	 *
-	 * ^^ Autosplitter can enumerate an "absolute time" setting. If false, the
-	 * offset will be the starting timestamp, else it'll be zero (or maybe
-	 * another set value)
-	 *
-	 * But I could break that script, and I could use the "hidden first split"
-	 * as the time offset as well.
-	 */
-
-	timestamp_t start_ts; // system monotonic time at run start
-	timedelta_t source_offset; // defines source timer 'zero'
-
-	timestamp_t pause_ts; // absolute timestamp of the latest pause transition
-	timer_pause_t pause_delta;
-
-	// NOTE: Considering how to handle start delays...maybe just set it once
-	// and subtract it from all timestamps?
 	// TODO: maybe a category_t here to track the "game" stuff
 	// > attempt_count
 	// > finished_count
@@ -94,6 +72,7 @@ static pthread_rwlock_t timer_lock = PTHREAD_RWLOCK_INITIALIZER;
 static timer_splits_t * timer_splits_create(size_t count);
 static timestamp_t timer_validate_timestamp(timestamp_t transition_ts);
 static void timer_aggregate_pauses(timestamp_t transition_ts);
+static char const * timer_state_to_str(timer_state_t state);
 
 /* --- State machine transitions --- */
 
@@ -119,16 +98,18 @@ static void timer_aggregate_pauses(timestamp_t transition_ts);
  * stopped, even if this is a "less permissive" operation.
  */
 
-// Initialize the timer (aka load the splits)
+/* Initialize the timer (aka load the splits) --
+ * returns nonzero if the timer context has been modified */
 // TODO: arg is a placeholder for the path once the interface is determined
-timer_state_t timer_init(void * arg)
+int timer_init(void * arg)
 {
 	size_t split_count;
 
 	switch (timer_ctx.state) {
 		default:
-			LOG_DEBUG("Timer transition: `init` ignored");
-			return timer_ctx.state;
+			LOG_WARN("Timer init ignored: no transition from `%s`",
+				timer_ctx.state);
+			return 0;
 
 		/* --- */
 
@@ -136,6 +117,7 @@ timer_state_t timer_init(void * arg)
 			// placeholder rough-in for the final loading version
 			// if (!arg) {
 				// LOG_WARN("Could not init timer: no game specified");
+				// return 0;
 			// }
 			// else {
 				// LOG_INFO("Initializing timer with run: %s", arg /* path */);
@@ -171,14 +153,18 @@ timer_state_t timer_init(void * arg)
 	if (timer_ctx.splits) {
 		timer_ctx.state = TIMER_STATE_READY;
 	}
+	/* TODO: assuming that loads a time_now value if defined... */
+	if (!timer_ctx.time_now) {
+		timer_ctx.time_now = timestamp_now;
+	}
 	//
 	pthread_rwlock_unlock(&timer_lock);
 
-	return timer_ctx.state;
+	return 1;
 }
 
-// Releases all dynamic resources
-timer_state_t timer_clear(void)
+/* Releases all dynamic resources */
+int timer_clear(void)
 {
 	LOG_INFO("Clearing timer");
 
@@ -190,7 +176,7 @@ timer_state_t timer_clear(void)
 	timer_ctx.state = TIMER_STATE_INIT;
 
 	pthread_rwlock_unlock(&timer_lock);
-	return timer_ctx.state;
+	return 1;
 }
 
 /* NOTE: This does not take a timestamp as tracking adjustments has no meaning
@@ -200,13 +186,21 @@ timer_state_t timer_clear(void)
  * is present on both sides of the equation.
  *
  * Generally, this exists only an intermediate state for run resets. */
-timer_state_t timer_cancel(void)
+int timer_cancel(void)
 {
 	timestamp_t ts = timestamp_now();
+	bool is_changed = false;
 
 	pthread_rwlock_wrlock(&timer_lock);
 	//
 	switch (timer_ctx.state) {
+		default:
+			LOG_WARN("Timer cancel ignored: no transition from `%s`",
+				timer_ctx.state);
+			break;
+
+		/* --- */
+
 		case TIMER_STATE_PAUSE:
 		case TIMER_STATE_LOAD:
 			//
@@ -217,15 +211,13 @@ timer_state_t timer_cancel(void)
 			LOG_INFO("Timer stopped");
 			timer_ctx.pause_ts = ts;
 			timer_ctx.state = TIMER_STATE_STOP;
-			break;
 
-		default:
-			LOG_DEBUG("Timer transition: `stop` ignored");
+			is_changed = true;
+			break;
 	}
 	//
 	pthread_rwlock_unlock(&timer_lock);
-
-	return timer_ctx.state;
+	return (int) is_changed;
 }
 
 /* Refer to timer_cancel(), resumes the timer when stopped
@@ -235,70 +227,84 @@ timer_state_t timer_cancel(void)
  * would go from `shift_delta = ts - pause_ts` to `shift_delta = ts - start_ts`
  * Thus, to resume a stop, this would be called with now - (pause_ts - start_ts)
  */
-timer_state_t timer_start(timestamp_t ts)
+int timer_start(timestamp_t ts)
 {
-	split_t * ref = NULL;
-	long long delta = 0; // for restoring a stopped timer
 	size_t split_idx;
+	split_t * split_ref = NULL;
+	timedelta_t restart_delta = 0; // for restoring a stopped timer
+	bool is_changed = false;
 
 	pthread_rwlock_wrlock(&timer_lock);
 	//
-	if (timer_ctx.state == TIMER_STATE_READY) {
-		// TODO: Check for pause / load condition immediately
-		// These auto splitter functions until the timer is running, but
-		// some games may start real time from a load screen or cutscene
+	switch (timer_ctx.state) {
+		default:
+			LOG_WARN("Timer start ignored: no transition from `%s`",
+				timer_ctx.state);
+			break;
 
-		LOG_INFO("Timer started");
-		timer_ctx.state = TIMER_STATE_ACTIVE;
-		timer_ctx.start_ts = ts;
-		timer_ctx.pause_ts = ts;
-		timer_ctx.split_idx = 1;
-	}
-	else if (timer_ctx.state == TIMER_STATE_STOP) {
-		LOG_INFO("Restoring stopped timer");
-		split_idx = timer_ctx.split_idx;
+		/* --- */
 
-		delta = (long long) (ts - timer_ctx.pause_ts);
-		/* Underflow technicaly OK, the math still works; problems arise if the new
-		 * base timestamp is so high that the split timestamps overflow.
-		 *
-		 * Pretend 4-bit values for this example, and our run is:
-		 *  - start: 1
-		 *  - sp2: 3
-		 *  - sp3: 4
-		 * new_ts: 12, old_ts: 1 (unsigned)
-		 * 12 - 1 = 11 (-5 signed)
-		 *  //
-		 *  1 + -5 = -4 -> 12 = 1 + 11
-		 *  3 + -5 = -2 -> 14 = 3 + 11
-		 *  4 + -5 = -1 -> 15 = 4 + 11
-		 *
-		 * The other way works too:
-		 *  - start: 12
-		 *  - sp2: 14
-		 *  - sp3: 15
-		 * new_ts: 1, old_ts: 12 (unsigned)
-		 * 1 - 12 = -11 (but -11 cannot exist in 4 bytes, so it becomes 5)
-		 *  //
-		 *  12 + 5 = 17 -> 1
-		 *  14 + 5 = 19 -> 3
-		 *  15 + 5 = 20 -> 4
-		 */
+		case TIMER_STATE_READY:
+			LOG_INFO("Timer started");
 
-		timer_ctx.start_ts += delta;
-		for (int i = 1; i < split_idx; ++i) {
-			ref = &(timer_ctx.splits->_data[i]);
-			ref->split_ts += delta;
-		}
-		timer_ctx.state = TIMER_STATE_ACTIVE;
-	}
-	else {
-		LOG_DEBUG("Timer transition: `start` ignored");
+			// TODO: Check for pause / load condition immediately
+			// These auto splitter functions until the timer is running, but
+			// some games may start real time from a load screen or cutscene
+
+			timer_ctx.source_offset = (timedelta_t) ts - timer_ctx.start_offset;
+			// ^^ TODO: absolute (game) times should ignore the transition timestamp
+			timer_ctx.pause_ts = timer_ctx.source_offset; 
+			// ^^ if the run starts in a load, pause timestamp already set
+			timer_ctx.run_ts = timestamp_now(); /* always system time */
+			timer_ctx.split_idx = 1;
+			timer_ctx.state = TIMER_STATE_ACTIVE;
+
+			is_changed = true;
+			break;
+		case TIMER_STATE_STOP:
+			LOG_INFO("Restoring stopped timer");
+			split_idx = timer_ctx.split_idx;
+
+			delta = (long long) (ts - timer_ctx.pause_ts);
+			/* Underflow technicaly OK, the math still works; problems arise if the new
+			 * base timestamp is so high that the split timestamps overflow.
+			 *
+			 * Pretend 4-bit values for this example, and our run is:
+			 *  - start: 1
+			 *  - sp2: 3
+			 *  - sp3: 4
+			 * new_ts: 12, old_ts: 1 (unsigned)
+			 * 12 - 1 = 11 (-5 signed)
+			 *  //
+			 *  1 + -5 = -4 -> 12 = 1 + 11
+			 *  3 + -5 = -2 -> 14 = 3 + 11
+			 *  4 + -5 = -1 -> 15 = 4 + 11
+			 *
+			 * The other way works too:
+			 *  - start: 12
+			 *  - sp2: 14
+			 *  - sp3: 15
+			 * new_ts: 1, old_ts: 12 (unsigned)
+			 * 1 - 12 = -11 (but -11 cannot exist in 4 bytes, so it becomes 5)
+			 *  //
+			 *  12 + 5 = 17 -> 1
+			 *  14 + 5 = 19 -> 3
+			 *  15 + 5 = 20 -> 4
+			 */
+
+			timer_ctx.start_ts += delta;
+			for (int i = 1; i < split_idx; ++i) {
+				ref = &(timer_ctx.splits->_data[i]);
+				ref->split_ts += delta;
+			}
+			timer_ctx.state = TIMER_STATE_ACTIVE;
+
+			is_changed = true;
+			break;
 	}
 	//
 	pthread_rwlock_unlock(&timer_lock);
-
-	return timer_ctx.state;
+	return (int) is_changed;
 }
 
 timer_state_t timer_split(timestamp_t ts, size_t idx)
@@ -729,4 +735,24 @@ static void timer_aggregate_pauses(timestamp_t transition_ts)
 	else if (timer_ctx.state == TIMER_STATE_LOAD) {
 		timer_ctx.load_delta += (transition_ts - timer_ctx.pause_ts);
 	}
+}
+
+static char const * timer_state_to_str(timer_state_t state)
+{
+	switch (state) {
+		case TIMER_STATE_INIT:
+			return "NEW";
+		case TIMER_STATE_READY:
+			return "READY";
+		case TIMER_STATE_ACTIVE:
+			return "ACTIVE";
+		case TIMER_STATE_PAUSE:
+			return "PAUSED";
+		case TIMER_STATE_STOP:
+			return "INACTIVE";
+		case TIMER_STATE_DONE:
+			return "DONE";
+	}
+
+	return "INVALID"; // default
 }

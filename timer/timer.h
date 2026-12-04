@@ -8,9 +8,6 @@
 // FOR NEXT TIME -- Things left to do.
 // - Consolidating the the PAUSE / LOAD states to just pause and a "pause reason" (int ^^ )
 // - ^^ No "resume from pause" state transition yet lmao
-// - Start countdown can be implemented with timer_start by splitting into the future
-//   but the display won't update until we're running, which might be weird
-// - No idea how to handle game clock as a timer source (in the current design)
 // - Thinking about changing the split times to be relative to run start (instead of absolute)
 // - Split to arbitrary index doesn't quite make sense...maybe?
 //   > Usually you would skip instead of split if you already missed the end,
@@ -30,6 +27,12 @@
 //     split line" rule) and then at our first split event, we jump to split 1
 //     and start its time from there. This could be handy for games that start
 //     with big cutscenes, but its benefit would depend on the rules of the run.
+// - Struggling to track both the "real time" and "source time" in splits. I
+//   do not believe an intituive implementation exists while also splitting
+//   at a timestamp -- FOR NOW: I'll just track the source time
+//   > (Would look like two function parameters or some form of
+//     heuristic to compute the real time from the source time, but that's
+//     likely to be very flawed.)
 
 
 
