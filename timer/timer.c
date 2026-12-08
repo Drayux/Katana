@@ -12,6 +12,13 @@ typedef enum {
 	TIMER_STATE_DONE,
 } timer_state_t;
 
+typedef struct {
+	timer_source_t time_now; /* function pointer: provides 'source time' */
+	timedelta_t start_offset;  // start offset (aka 'delay'
+	/* ^^ essentially, this is what to use as the initial timer value.
+	 * -- positive value => timer starts in the negatives */
+} timer_opts_t;
+
 /* Each split entry stores the time at which the corresponding split was
  * completed -- splits are effectively "labeled snapshots" of the timer state
  * - The array is 1-indexed, len is number of splits
@@ -26,32 +33,64 @@ typedef struct {
 	split_t _data[];
 } timer_splits_t;
 
+/* Unsure where to put this (TODO) -- My revised brainstorm on the start offset
+ *
+ * The "gotcha" I've realized is that all of the timing, relative or absolute,
+ * works because every *other* use case of the timestamp is the finish
+ * timestamp. The start timestamp (rather, the computed offset such that the
+ * start time value is always 0) has the ability to capture additional time
+ * as an effect of computing the timer reference. The splits, meanwhile, are
+ * simply "screenshots" of the time relative to this computed start time.
+ *
+ * In the context of a split, the timestamp *always* means 'this is how much
+ * time has elapsed since the last timestamp.' But for the start of a run, it
+ * could mean either 'elapsed time since the start of the time source' or
+ * 'initial time value assuming the timer started at zero.'
+ * (Per, me using the same API, but wanting to leave it intuitive.)
+ *
+ * In essence, using the timestamp as the base time always works. It will
+ * always compute the correct start for a start at zero.
+ *
+ * The trivial solution is to enforce the game time uses the same rule:
+ * essentially, call timer_start(0) and then skew it with start_offset.
+ * My concern immediately becomes losing the convenience of "start and forget"
+ * where if multiple categories start at different times, it does not require
+ * additional start_offset settings for each category. However, using the
+ * "default real time" source would need this anyway.
+ *
+ * I think the ultimate solution is to abstract this in the time_now functions.
+ * The more complex of these implemntations is the real time, since it's rare
+ * a game would override this.
+ *
+ * - timer_start(start_ts) will first call time_now(0) to get the adjusted
+ *   timestamp for game time 0.
+ * - Since the timer has not been started, this has the useful side effect of
+ *   returning real_time_now - 0 or the real time.
+ * - The start function "real time time source" will set this value minus the
+ *   start_offset setting as the source_offset
+ * - Subsequent calls to time_now() now yield the adjusted game time
+ * --- However!
+ * - For the game time time now, it handles its own source offset, so the
+ *   internal value is ignored, even though timer_start sets it.
+ * - So, RE2R for example, the timer would start with time_now(52.1) and return
+ *   52.1, and save this to source_offset, but said time_now function will
+ *   continue to return this always.
+ */
+
 typedef struct {
 	timer_state_t state;
+	timer_opts_t opts;
 
-	timedelta_t start_offset;  // start offset (aka 'delay'
-	/* ^^ essentially, this is what to use as the initial timer value.
-	 * -- positive value => timer starts in the negatives */
-	// ^^ TODO: consider moving this to a separate "timer settings" component
-	timedelta_t source_offset; // defines source time 'zero' (internal)
-	/* ^^ run start (minus start_offset) if relative time source;
-	 *   game time (absolute source) left at 0 or source_offset setting
-	 *   > TODO: This is a bit of a weird one because it can technically just
-	 *     be handled in the game_time() splitter function rather than a setting
-	 *     Thus, this (public) interface might become something alike
-     *     >>> function(mem_pattern, precision, offset) */
-
-	/* ^^ TODO: How should the 'zero split' work with this? */
-
-	timestamp_t run_ts; /* system monotonic time at run start */
-	// ^^ TODO: consider long-term (system restart in the middle) runs
-
-	timer_pause_t pause_delta;
-	timestamp_t pause_ts; /* source time of the latest pause transition */
-
-	size_t split_idx; // current split (in progress)
+	size_t split_idx; // current "in progress" split
 	timer_splits_t * splits;
-	timer_source_t time_now; /* function pointer: provides 'source time' */
+
+	timestamp_t start_ts; /* system monotonic time at run start */
+	// ^^ TODO: consider long-term (system restart in the middle) runs
+	timedelta_t source_offset; /* defines "time zero" reference val */
+	// ^^ TODO: How should the 'zero split' work with this?
+
+	timestamp_t pause_ts; /* source time of the latest pause transition */
+	timer_pause_t pause_delta;
 
 	// TODO: maybe a category_t here to track the "game" stuff
 	// > attempt_count
@@ -69,6 +108,39 @@ static pthread_rwlock_t timer_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 /* --- */
 
+/* >> timer_source_t */
+static timestamp_t timer_time_now_default(timestamp_t ref)
+{
+	if (!ref) {
+		ref = timestamp_now();
+	}
+
+	if (ref < TIMER.source_offset) {
+		LOG_WARNF("Timestamp goes back in time\n"
+			"\t-- start timestamp: %llu\n"
+			"\t-- split timestamp: %llu",
+			TIMER.source_offset, ref);
+		return (timestamp_t) 0;
+	}
+	return ref - TIMER.source_offset;
+}
+
+/* ^^ TODO: (FOR NEXT TIME) I'm still not quite cooking....I'm overthinking
+ * something to do with the way we actually get a time and feed it through the
+ * event loop. I'd thought, this function is what's used by the UI to determine
+ * what to display, but then also what to store for each split....it's an odd
+ * chicken and egg scenario. I can't call the time_now function with a timestamp
+ * because that timestamp needs time_now. Maybe this function is better called
+ * rel_to_abs_time()? adjust_timestamp()? ....yeah I think so. The "ideal" use
+ * of the timer is that it doesn't need a timer at all, just a series of time-
+ * tagged state transitions. 
+ * 
+ * Okay yeah that might be it, so the time_source is really a responsibility of
+ * the autospliter (to be renamed something like "game") component. It should
+ * be exposed there for the UI if a manual split is made, and this timer if
+ * no timestamp is provided. It just happens that the "default time source"
+ * will secretly call back to here to borrow the timer's source_offset value. */
+
 static timer_splits_t * timer_splits_create(size_t count);
 static timestamp_t timer_validate_timestamp(timestamp_t transition_ts);
 static void timer_aggregate_pauses(timestamp_t transition_ts);
@@ -76,26 +148,21 @@ static char const * timer_state_to_str(timer_state_t state);
 
 /* --- State machine transitions --- */
 
-/* NOTE: On the supported transitions.
- *
- * Some transitions are "optionally" supported (or deliberately not supported)
- * that would otherwise be valid operations to the timer. Examples include:
+/* NOTE: Some transitions are "optionally" supported (or deliberately not
+ * supported) that would otherwise be valid operations to the timer:
  *  - splitting while the timer is stopped
  *  - resetting while the timer is running
  *
- * My rationale for what should and should not be included is best summarized
- * as "does this transition have meaning?"
- *
- * The challenge is where to draw the line about the roles of the timer.
- * Generally, the state machine can be quite permissive, and we leave it up to
+ * Generally, this state machine can be quite permissive, and we leave it to
  * the frontend's implemention of various safeties. For example, resetting
  * (loading) from any state is supported, even if we might not *want* to do so
- * during a PB run. Alas, a front end can poll if the timer is running, and
- * prompt the user accordingly.
+ * during a PB run. Thus, any frontend implementation is intended to first poll
+ * the appropriate timer state before firing an arbitrary transition.
  *
- * That said, perhaps we have a haphazard IPC integration that keeps trying to
- * split, it is also reasonable that the stop state truly means the timer is
- * stopped, even if this is a "less permissive" operation.
+ * That said, a haphazard publisher (say a broken IPC client) that keeps firing,
+ * say, split commands may exist. In such a case, it is also reasonable that
+ * the stop state truly means the timer is stopped, even if this is a
+ * "less permissive" operation.
  */
 
 /* Initialize the timer (aka load the splits) --
@@ -105,10 +172,10 @@ int timer_init(void * arg)
 {
 	size_t split_count;
 
-	switch (timer_ctx.state) {
+	switch (TIMER.state) {
 		default:
 			LOG_WARN("Timer init ignored: no transition from `%s`",
-				timer_ctx.state);
+				TIMER.state);
 			return 0;
 
 		/* --- */
@@ -149,14 +216,14 @@ int timer_init(void * arg)
 
 	pthread_rwlock_wrlock(&timer_lock);
 	//
-	timer_ctx.splits = timer_splits_create(split_count);
-	if (timer_ctx.splits) {
-		timer_ctx.state = TIMER_STATE_READY;
+	TIMER.splits = timer_splits_create(split_count);
+	if (TIMER.splits) {
+		TIMER.state = TIMER_STATE_READY;
 	}
 	/* TODO: assuming that loads a time_now value if defined... */
-	if (!timer_ctx.time_now) {
-		timer_ctx.time_now = timestamp_now;
-	}
+	// if (!TIMER.time_now) {
+		// TIMER.time_now = timestamp_now;
+	// }
 	//
 	pthread_rwlock_unlock(&timer_lock);
 
@@ -170,10 +237,10 @@ int timer_clear(void)
 
 	pthread_rwlock_wrlock(&timer_lock);
 
-	NULL_FREE(timer_ctx.splits);
+	NULL_FREE(TIMER.splits);
 	//
-	memset(&timer_ctx, 0, sizeof(timer_ctx_t));
-	timer_ctx.state = TIMER_STATE_INIT;
+	memset(&TIMER, 0, sizeof(TIMER));
+	TIMER.state = TIMER_STATE_INIT;
 
 	pthread_rwlock_unlock(&timer_lock);
 	return 1;
@@ -193,10 +260,10 @@ int timer_cancel(void)
 
 	pthread_rwlock_wrlock(&timer_lock);
 	//
-	switch (timer_ctx.state) {
+	switch (TIMER.state) {
 		default:
 			LOG_WARN("Timer cancel ignored: no transition from `%s`",
-				timer_ctx.state);
+				TIMER.state);
 			break;
 
 		/* --- */
@@ -209,8 +276,8 @@ int timer_cancel(void)
 			// fallthrough
 		case TIMER_STATE_ACTIVE:
 			LOG_INFO("Timer stopped");
-			timer_ctx.pause_ts = ts;
-			timer_ctx.state = TIMER_STATE_STOP;
+			TIMER.pause_ts = ts;
+			TIMER.state = TIMER_STATE_STOP;
 
 			is_changed = true;
 			break;
@@ -710,6 +777,7 @@ static timer_splits_t * timer_splits_create(size_t count)
 	return ret;
 }
 
+// TODO: This is effectivley replaced by timer_time_now
 static timestamp_t timer_validate_timestamp(timestamp_t transition_ts)
 {
 	if (!transition_ts) {

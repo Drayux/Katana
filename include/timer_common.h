@@ -24,7 +24,7 @@ typedef long long timedelta_t;
 /* --- */
 
 /* Callback to obtain a timestamp representing "right now" */
-typedef timestamp_t (* timer_source_t) (void);
+typedef timestamp_t (* timer_source_t) (timestamp_t ref);
 
 /* Tracks an aggregated time delta
  * (i.e. total time if timer started at 0 timestamp) */
@@ -88,7 +88,6 @@ typedef enum {
 } timer_comparison_t;
 
 // returns the run-absolute timestamp in nanoseconds (1 seconds = 1 billion ns)
-// TODO: We need this function pointer so this probably cannot be an inline
 static inline timestamp_t timestamp_now(void)
 {
 	struct timespec timespec;
