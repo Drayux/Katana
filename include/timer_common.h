@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.h"
+
 #include <time.h>
 
 /* All time values are stored as unsigned 64-bit integers in ns. */
@@ -24,17 +25,14 @@ typedef long long timedelta_t;
 /* --- */
 
 /* Callback to obtain a timestamp representing "right now" */
-typedef timestamp_t (* timer_source_t) (void);
+typedef timestamp_t (* timer_source_t) (timestamp_t ref);
 
-/* Tracks an aggregated time delta
- * (i.e. total time if timer started at 0 timestamp) */
-// typedef union {
-	// timestamp_t delta[2];
-	// struct {
-		// timestamp_t real;
-		// timestamp_t game; /* optional time derived from autosplitter script */
-	// };
-// } split_delta_t;
+typedef enum {
+	TIMER_COMP_REAL = 0,
+	TIMER_COMP_LOAD, /* Remove time elapsed during loading screens */
+	TIMER_COMP_GAME, /* Remove time elapsed during loading AND pause screens */
+	TIMER_COMP_USER, /* Remove all time elapsed while the timer was paused */
+} timer_comparison_t;
 
 // NOTE: (not sure where to put this yet, autosplitter? - TODO) 
 // Load time should take precedence. AKA if both are "true" then the load delta
@@ -47,24 +45,35 @@ typedef enum {
 	TIMER_PAUSE_GAME =  1, /* game pause (few runs allow this!) */
 	TIMER_PAUSE_USER =  2, /* manual user pause (likely for practice only) */
 	__TIMER_PAUSE_MAX,
-} timer_pause_mode_t
+} pause_type_t
 
 typedef union {
-	timestamp_t delta[(size_t) __TIMER_PAUSE_MAX];
+	timestamp_t deltas[(size_t) __TIMER_PAUSE_MAX];
 	struct {
 		timestamp_t load;
 		timestamp_t game;
 		timestamp_t user;
 		// -- additional modes unnamed
 	};
-} timer_pause_t;
+} pause_t;
+
+/* Tracks an aggregated time delta
+ * (i.e. total time if timer started at 0 timestamp) */
+// typedef union {
+	// timestamp_t delta[2];
+	// struct {
+		// timestamp_t real;
+		// timestamp_t game; /* optional time derived from autosplitter script */
+	// };
+// } split_delta_t;
 
 typedef struct {
 	// split_delta_t time;
 	timestamp_t time; // aggregated delta time (relative to run start)
-	pause_delta_t pause;
+	pause_t pause;
 
-	timestamp_t comparison;
+	timestamp_t comparison; // WIP idea, copy of prev split ts (makes computing
+							// deltas easier for randomizer-type runs)
 	bool skipped; // ignore the following when true (init as true)
 
 	// TODO: This probably needs some form of the following (thinking in terms
@@ -73,22 +82,7 @@ typedef struct {
 	// > tracked_ts
 } split_t;
 
-
-/* TODO (not sure where best to put this note / this may be wildly unnecessary)
- * It would be reasonably possible to allow for any number of "paused" states
- * at the autosplitter writer's discretion, if runners of a game would prefer
- * to track pause time, versus load time, versus cutscene time, versus whatever
- * else. --> Implement the pause aggregates with an array instead of enumerated
- * values. */
-typedef enum {
-	TIMER_COMP_REAL = 0,
-	TIMER_COMP_LOAD, /* Remove time elapsed during loading screens */
-	TIMER_COMP_GAME, /* Remove time elapsed during loading AND pause screens */
-	TIMER_COMP_USER, /* Remove all time elapsed while the timer was paused */
-} timer_comparison_t;
-
 // returns the run-absolute timestamp in nanoseconds (1 seconds = 1 billion ns)
-// TODO: We need this function pointer so this probably cannot be an inline
 static inline timestamp_t timestamp_now(void)
 {
 	struct timespec timespec;
