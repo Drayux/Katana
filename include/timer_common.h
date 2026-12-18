@@ -72,8 +72,8 @@ typedef struct {
 	timestamp_t time; // aggregated delta time (relative to run start)
 	pause_t pause;
 
-	timestamp_t comparison; // WIP idea, copy of prev split ts (makes computing
-							// deltas easier for randomizer-type runs)
+	split_t * parent; // previous split for normal splits, parent split for
+					  // subsplits; set during the run, not at init!
 	bool skipped; // ignore the following when true (init as true)
 
 	// TODO: This probably needs some form of the following (thinking in terms
@@ -83,7 +83,7 @@ typedef struct {
 } split_t;
 
 // returns the run-absolute timestamp in nanoseconds (1 seconds = 1 billion ns)
-static inline timestamp_t timestamp_now(void)
+static inline timestamp_t sysclock_to_timestamp_now(void)
 {
 	struct timespec timespec;
 

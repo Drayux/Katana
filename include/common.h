@@ -27,6 +27,7 @@
             LOG_DEBUG("free: `" #ptr "` is NULL");                \
         }                                                         \
 		else {                                                    \
-            free(ptr);                                            \
+            free((ptr));                                          \
+			(ptr) = NULL;                                         \
         }                                                         \
     } while (0)

@@ -99,7 +99,7 @@ int io_write_msg(int send_fd, void * msg, size_t len, bool try_again);
 
 #define DESTROY_FD(fd)                                             \
     do {                                                           \
-		if ((fd) > STDERR_FILENO) {                                \
+		if ((fd) >= 0) {                                           \
 			close((fd));                                           \
 			(fd) = -1;                                             \
 		}                                                          \

@@ -160,7 +160,7 @@ int event_send_cmd(app_cmd_t opcode)
 	event_t crate = { 0 };
 	// "prepare the crate for shipment"
 	crate.opcode = opcode;
-	crate.timestamp = timestamp_now();
+	crate.timestamp = sysclock_to_timestamp_now();
 	crate._origin = 0; /* internal event */
 
 	return event_send(&crate, NULL, 0);
