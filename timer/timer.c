@@ -65,46 +65,65 @@ typedef struct {
 	// > etc.
 } timer_ctx_t;
 
-/* Possibly a misleading name...this is still internal. It's a copy of the
- * "digested state" that is guaranteed thread-safe. */
-typedef struct {
-	atomic_bool is_scanning;
-	atomic_bool is_running;
-	atomic_int pause_reason;
-	atomic_llong base_time; // aka source_offset
-	atomic_ullong run_time; // aka "now time" if running, pause_ts if paused
-} timer_export_t;
-
 static timer_ctx_t TIMER = { 0 };
 static timer_export_t timer_exports = { 0 };
-static pthread_rwlock_t timer_lock = PTHREAD_RWLOCK_INITIALIZER;
-static pthread_rwlock_t splits_lock = PTHREAD_RWLOCK_INITIALIZER;
 
-/* ^^ NOTE: About this lock. It is used quite sparingly on the assertion that
- * the timer state is only manipulated by the main thread. Thus, the
- * transitions need only write lock when changing values and external threads
- * requesting copies of the state need only read lock. */
+/* Timer context locks --
+ *
+ * timer_lock: Super quick spinlock to grab a time value from the timer context
+ * > It should be rare to race here, but we want to guarantee the correct value,
+ *   which depends on the timer state and source offset (for the live time val.)
+ *   As only the owner thread modifies the timer, it only needs to obtain the
+ *   lock when writing. Reading from the main thread is guarnateed valid.
+ * splits_lock: This is a rw_lock for the splits context.
+ * > This usage pattern offers a conveniently trivial ref counter: Only the
+ *   owner thread writes to this pointer, but many threads may wish to be
+ *   readers and may simultaneously lock this if they "promise" not to write.
+ *
+ * Other than grabbing a time from the timer source, the inclusion of
+ * timestamps in this state machine allows it to be very block-friendly.
+ * To avoid the risk of deadlocks, do not lock both of these at once from the
+ * same thread.
+ *
+ * (Extra note: These live outside the timer context struct because it is
+ * meaninfully different if these are initialized but the timer is not.) */
+static pthread_spin_lock_t timer_lock = PTHREAD_SPINLOCK_INITIALIZER;
+static pthread_rwlock_t splits_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 /* --- */
 
 // General utility
-static timestamp_t source_time_now(void);
 static timer_splits_t * splits_create(size_t count);
 static char const * timer_state_to_str(timer_state_t state);
 
 // Touches timer context; caller asserts memory/thread safety
-/* PLACEHOLDER FOR --- get_adjusted_time(timestamp_t ts); --- */
+static timestamp_t _timer_get_run_delta_now(void); // absolute run time getter
 static timestamp_t _timer_validate_timestamp(timestamp_t transition_ts);
 static void _timer_clear(void);
 static void _timer_aggregate_pauses(timestamp_t transition_ts);
-static void _timer_export(void);
+// static void _timer_export(void);
 
 /* --- Timer exports --- */
 
 /* Returns true if a run is in progress */
 bool timer_is_running(void)
 {
-	return atomic_load(timer_exports.is_running);
+	timer_state_t timer_state;
+
+	pthread_spin_lock(&timer_lock);
+	//
+	timer_state = TIMER.state;
+	//
+	pthread_spin_unlock(&timer_lock);
+
+	switch (timer_state) {
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+			return true;
+
+		default: // false
+	}
+	return false;
 }
 
 /* Returns true if the timer is in a state where the autosplitter should be
@@ -112,35 +131,101 @@ bool timer_is_running(void)
  * is loaded, then this will return false. */
 bool timer_is_scanning(void)
 {
-	return atomic_load(timer_exports.is_scanning);
+	timer_state_t timer_state;
+	bool auto_splitter_exists;
+
+	pthread_spin_lock(&timer_lock);
+	//
+	timer_state = TIMER.state;
+	auto_splitter_exists = (TIMER.autosplitter != NULL);
+	//
+	pthread_spin_unlock(&timer_lock);
+
+	switch (timer_state) {
+		case TIMER_STATE_READY:
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+			return auto_splitter_exists;
+
+		default: // false
+	}
+	return false;
 }
 
 /* Returns true if the timer is paused.
  * Note that it is defined for this to be true in the stopped and ready states
- * as an effect of allowing a run to start (or resume) from the paused state. */
+ * as an effect of allowing a run to start (or resume) from the paused state.
+ * (Refer to timer_get_pause_reason) */
 bool timer_is_paused(void)
 {
-	return atomic_load(timer_exports.pause_reason) >= 0;
+	return (timer_get_pause_reason() >= 0);
 }
 
 int timer_get_pause_reason(void)
 {
-	return atomic_load(timer_exports.pause_reason);
+	timer_state_t timer_state;
+	pause_type_t pause_reason;
+
+	pthread_spin_lock(&timer_lock);
+	//
+	timer_state = TIMER.state;
+	pause_reason = TIMER.pause_reason;
+	//
+	pthread_spin_unlock(&timer_lock);
+
+	switch (timer_state) {
+		case TIMER_STATE_READY:
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_STOP:
+			return (int) pause_reason;
+
+		default: // TIMER_PAUSE_NONE
+	}
+	return (int) TIMER_PAUSE_NONE;
 }
 
 timedelta_t timer_get_time_now(timer_comparison_t comparison)
 {
-	timedelta_t run_time;
-	timedelta_t base_time;
+	timer_state_t timer_state;
+	timestamp_t run_delta = 0;
+	pause_t pause_delta;
 
-	run_time = (timestamp_t) atomic_load(&timer_exports.run_time);
+	pthread_spin_lock(&timer_lock);
+	//
+	timer_state = TIMER.state;
 
-	if (run_time == TIMESTAMP_MAX) {
-		base_time = (timedelta_t) atomic_load(&timer_exports.base_time);
-		run_time = source_time_now() - base_time;
+	switch (timer_state) {
+		case TIMER_STATE_READY:
+			run_delta = TIMER.opts.start_delay;
+			break;
+
+		/* FOR NEXT TIME: This is incorrect, but I can't be assed to figure it
+		 * out right now */
+		case TIMER_STATE_PAUSE:
+			memcpy(&pause_delta, &TIMER.pause_delta);
+			// fallthrough
+		case TIMER_STATE_ACTIVE:
+			run_delta = _timer_get_run_delta_now();
+			break;
+
+		case TIMER_STATE_STOP:
+		case TIMER_STATE_DONE:
+			run_delta = TIMER.pause_ts;
+			break;
+
+		default: // 0
+	}
+	//
+	pthread_spin_unlock(&timer_lock);
+
+	if (timer_state == TIMER_STATE_PAUSE) {
+		// something something add up the additional pause delta
 	}
 
-	return run_time;
+	// something something do some other shit with the comparison
+
+	return (timedelta_t) 0;
 }
 
 /* ^^ TODO: add comparison logic */
@@ -453,6 +538,7 @@ int timer_split(timestamp_t ts, size_t idx)
 				/* Run is complete --
 				 * (don't update index so the timer UI can still highlight the
 				 * final split) */
+				TIMER.pause_delta = ts;
 				TIMER.state = TIMER_STATE_DONE;
 			}
 			else {
@@ -619,17 +705,10 @@ static char const * timer_state_to_str(timer_state_t state)
 	return "INVALID"; // default
 }
 
-static timestamp_t source_time_now(void)
+static timestamp_t _timer_get_run_delta_now(void)
 {
 	timestamp_t time_now = TIMESTAMP_MAX;
 
-	/* TODO: In the state of the code as of writing this, I could optionally
-	 * replace this rwlock entirely by checking the timer state.
-	 * This value is valid and unchanging whenever the timer is not in the
-	 * INIT state...barring the transition race condition itself
-	 * (I may have rubber duckied this one) */
-
-	pthread_rwlock_rdlock(&timer_lock);
 	if (TIMER.opts.timer_source) {
 		/* NOTE / TODO: This would generally be the autosplitter-defined
 		 * function. However, this function pointer should point to a wrapper
@@ -642,10 +721,12 @@ static timestamp_t source_time_now(void)
 		 * pointer map in the C context. */
 		time_now = TIMER.opts.timer_source();
 	}
-	pthread_rwlock_unlock(&timer_lock);
+	else {
+		/* Default timer source is the system monotonic clock */
+		time_now = sysclock_to_timestamp_now() - TIMER.source_offset;
+	}
 
-	return (time_now < TIMESTAMP_MAX) ?
-		time_now : sysclock_to_timestamp_now();
+	return time_now;
 }
 
 /* TODO: This is mostly a stub; the original use case was to run timestamp_now()
@@ -685,9 +766,10 @@ static void _timer_aggregate_pauses(timestamp_t transition_ts)
 }
 
 /* Called every time the timer context changes to allow thread-safe reads */
+/* -- (Marked for removal, change of design.)
 static void _timer_export(void)
 {
-	/* SCANNING? */
+	// SCANNING?
 	switch (TIMER.state) {
 		default:
 			atomic_store(&timer_exports.is_scanning, false);
@@ -700,7 +782,7 @@ static void _timer_export(void)
 			break;
 	}
 
-	/* RUNNING? */
+	// RUNNING?
 	switch (TIMER.state) {
 		default:
 			atomic_store(&timer_exports.is_running, false);
@@ -711,7 +793,7 @@ static void _timer_export(void)
 			break;
 	}
 
-	/* PAUSED? */
+	// PAUSED?
 	switch (TIMER.state) {
 		default:
 			atomic_store(&timer_exports.pause_reason, TIMER_PAUSE_NONE);
@@ -724,7 +806,7 @@ static void _timer_export(void)
 			break;
 	}
 
-	/* */
 	timer_exports.base_time; // aka source_offset
 	timer_exports.run_time; // aka "now time" if running, pause_ts if paused
 }
+ */
