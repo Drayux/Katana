@@ -26,13 +26,14 @@ typedef long long timedelta_t;
 
 /* Callback to obtain a timestamp representing "right now" */
 typedef timestamp_t (* timer_source_t) (timestamp_t ref);
+// TODO: I think this is out of date, now ^^
 
 typedef enum {
 	TIMER_COMP_REAL = 0,
 	TIMER_COMP_LOAD, /* Remove time elapsed during loading screens */
 	TIMER_COMP_GAME, /* Remove time elapsed during loading AND pause screens */
 	TIMER_COMP_USER, /* Remove all time elapsed while the timer was paused */
-} timer_comparison_t;
+} timer_comparison_t; // TODO: considering renaming this
 
 // NOTE: (not sure where to put this yet, autosplitter? - TODO) 
 // Load time should take precedence. AKA if both are "true" then the load delta
@@ -40,12 +41,12 @@ typedef enum {
 // the responsibility of the autosplitter / load-remover, only the manual
 // reason will be exposed by the UI (or IPC)
 typedef enum {
-	TIMER_PAUSE_NONE = -1, /* timer running */
-	TIMER_PAUSE_LOAD =  0, /* loading screen */
-	TIMER_PAUSE_GAME =  1, /* game pause (few runs allow this!) */
-	TIMER_PAUSE_USER =  2, /* manual user pause (likely for practice only) */
+	TIMER_PAUSE_LOAD = 0, /* loading screen */
+	TIMER_PAUSE_GAME = 1, /* game pause (few runs allow this!) */
+	TIMER_PAUSE_USER = 2, /* manual user pause (likely for practice only) */
 	__TIMER_PAUSE_MAX,
-} pause_type_t
+	TIMER_PAUSE_NONE = 0xFF, /* timer running */
+} pause_type_t;
 
 typedef union {
 	timestamp_t deltas[(size_t) __TIMER_PAUSE_MAX];
@@ -68,12 +69,12 @@ typedef union {
 // } split_delta_t;
 
 typedef struct {
-	// split_delta_t time;
 	timestamp_t time; // aggregated delta time (relative to run start)
 	pause_t pause;
 
 	split_t * parent; // previous split for normal splits, parent split for
 					  // subsplits; set during the run, not at init!
+					  // TODO: Should this be set only if a split is not skipped?
 	bool skipped; // ignore the following when true (init as true)
 
 	// TODO: This probably needs some form of the following (thinking in terms

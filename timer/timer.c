@@ -66,7 +66,6 @@ typedef struct {
 } timer_ctx_t;
 
 static timer_ctx_t TIMER = { 0 };
-static timer_export_t timer_exports = { 0 };
 
 /* Timer context locks --
  *
@@ -74,7 +73,7 @@ static timer_export_t timer_exports = { 0 };
  * > It should be rare to race here, but we want to guarantee the correct value,
  *   which depends on the timer state and source offset (for the live time val.)
  *   As only the owner thread modifies the timer, it only needs to obtain the
- *   lock when writing. Reading from the main thread is guarnateed valid.
+ *   lock when writing. Reading from the main thread is guaranteed valid.
  * splits_lock: This is a rw_lock for the splits context.
  * > This usage pattern offers a conveniently trivial ref counter: Only the
  *   owner thread writes to this pointer, but many threads may wish to be
@@ -86,7 +85,7 @@ static timer_export_t timer_exports = { 0 };
  * same thread.
  *
  * (Extra note: These live outside the timer context struct because it is
- * meaninfully different if these are initialized but the timer is not.) */
+ * meaningfully different if these are initialized but the timer is not.) */
 static pthread_spin_lock_t timer_lock = PTHREAD_SPINLOCK_INITIALIZER;
 static pthread_rwlock_t splits_lock = PTHREAD_RWLOCK_INITIALIZER;
 
@@ -105,25 +104,173 @@ static void _timer_aggregate_pauses(timestamp_t transition_ts);
 
 /* --- Timer exports --- */
 
-/* Returns true if a run is in progress */
-bool timer_is_running(void)
+timedelta_t timer_get_run_delta_now(timer_comparison_t comparison)
 {
+	int pause_level = (int) comparison;
+	pause_level = (pause_level > (int) __TIMER_PAUSE_MAX) ?
+		__TIMER_PAUSE_MAX : pause_level;
+
+	timedelta_t real_time = 0;
+	timedelta_t offset_delta = 0;
+	pause_t pause = { 0 };
 	timer_state_t timer_state;
 
 	pthread_spin_lock(&timer_lock);
 	//
+	switch ((timer_state = TIMER.state)) {
+		default: break; // 0
+
+		case TIMER_STATE_READY:
+			offset_delta = TIMER.opts.start_delay;
+			break;
+
+		case TIMER_STATE_STOP:
+		case TIMER_STATE_DONE:
+			memcpy(&pause, &TIMER.pause_delta);
+			real_time = TIMER.pause_ts;
+			break;
+
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+			memcpy(&pause, &TIMER.pause_delta);
+			if (pause_level > ((int) TIMER.pause_reason)) {
+				/* Include current pause in the load removal calculation */
+				real_time = TIMER.pause_delta;
+			}
+			else {
+				/* Pause reason is not valid for this comparison mode */
+				real_time = _timer_get_run_delta_now();
+			}
+			break;
+	}
+	//
+	pthread_spin_unlock(&timer_lock);
+
+	/* Sum load removal times */
+	switch (timer_state) {
+		default: break;
+
+		/* States where run time is valid */
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_STOP:
+		case TIMER_STATE_DONE:
+			for (int i = 0; i < pause_level; ++i) {
+				offset_delta += pause.deltas[i];
+			}
+			break;
+	}
+	return (timedelta_t) real_time - offset_delta;
+}
+
+timedelta_t timer_get_split_delta_now(split_t * ref, timer_comparison_t comparison)
+{
+	int pause_level = (int) comparison;
+	pause_level = (pause_level > (int) __TIMER_PAUSE_MAX) ?
+		__TIMER_PAUSE_MAX : pause_level;
+
+	timedelta_t real_time = 0;
+	timer_state_t timer_state;
+
+	if (!ref) {
+		return (timedelta_t) 0;
+	}
+
+	if (!ref->skipped) {
+		// TODO: I may need a switch for subsplits, depending on how I implement them!
+		real_time = ref->parent ? ref->parent.time : 0;
+	}
+	else {
+		pthread_spin_lock(&timer_lock);
+		//
+		switch ((timer_state = TIMER.state)) {
+			default: break; // 0
+
+			case TIMER_STATE_STOP:
+			case TIMER_STATE_DONE:
+				real_time = TIMER.pause_ts;
+				break;
+
+			case TIMER_STATE_ACTIVE:
+			case TIMER_STATE_PAUSE:
+				if (pause_level > ((int) TIMER.pause_reason)) {
+					/* Include current pause in the load removal calculation */
+					real_time = TIMER.pause_delta;
+				}
+				else {
+					/* Pause reason is not valid for this comparison mode */
+					real_time = _timer_get_run_delta_now();
+				}
+				break;
+		}
+		//
+		pthread_spin_unlock(&timer_lock);
+	}
+
+	/* Sum load removal times */
+	switch (timer_state) {
+		default: break;
+
+		/* States where run time is valid */
+		case TIMER_STATE_ACTIVE:
+		case TIMER_STATE_PAUSE:
+		case TIMER_STATE_STOP:
+		case TIMER_STATE_DONE:
+			for (int i = 0; i < pause_level; ++i) {
+				offset_delta += pause.deltas[i];
+			}
+			break;
+	}
+
+	/* FOR NEXT TIME: I have this backwards. I need to set real_time to ref->time
+	 * if the split is already done, and always resolve the parent. */
+	return real_time - offset_delta - (timedelta_t) ref->time;
+}
+
+size_t timer_get_split_idx(void)
+{
+	size_t split_idx;
+
+	pthread_spin_lock(&timer_lock);
+	//
+	split_idx = TIMER.split_idx;
+	//
+	pthread_spin_unlock(&timer_lock);
+
+	return split_idx;
+}
+
+int timer_get_pause_reason(void)
+{
+	timer_state_t timer_state;
+	pause_type_t pause_reason;
+
+	pthread_spin_lock(&timer_lock);
+	//
 	timer_state = TIMER.state;
+	pause_reason = TIMER.pause_reason;
 	//
 	pthread_spin_unlock(&timer_lock);
 
 	switch (timer_state) {
+		default: break; // TIMER_PAUSE_NONE
+
+		case TIMER_STATE_READY:
 		case TIMER_STATE_ACTIVE:
 		case TIMER_STATE_PAUSE:
-			return true;
-
-		default: // false
+		case TIMER_STATE_STOP:
+			return (int) pause_reason;
 	}
-	return false;
+	return (int) TIMER_PAUSE_NONE;
+}
+
+/* Returns true if the timer is paused.
+ * Note that it is defined for this to be true in the stopped and ready states
+ * as an effect of allowing a run to start (or resume) from the paused state.
+ * (Refer to timer_get_pause_reason) */
+bool timer_is_paused(void)
+{
+	return (timer_get_pause_reason() >= 0);
 }
 
 /* Returns true if the timer is in a state where the autosplitter should be
@@ -142,146 +289,39 @@ bool timer_is_scanning(void)
 	pthread_spin_unlock(&timer_lock);
 
 	switch (timer_state) {
+		default: break; // false
+
 		case TIMER_STATE_READY:
 		case TIMER_STATE_ACTIVE:
 		case TIMER_STATE_PAUSE:
 			return auto_splitter_exists;
-
-		default: // false
 	}
 	return false;
 }
 
-/* Returns true if the timer is paused.
- * Note that it is defined for this to be true in the stopped and ready states
- * as an effect of allowing a run to start (or resume) from the paused state.
- * (Refer to timer_get_pause_reason) */
-bool timer_is_paused(void)
-{
-	return (timer_get_pause_reason() >= 0);
-}
-
-int timer_get_pause_reason(void)
+/* Returns true if a run is in progress */
+bool timer_is_running(void)
 {
 	timer_state_t timer_state;
-	pause_type_t pause_reason;
 
 	pthread_spin_lock(&timer_lock);
 	//
 	timer_state = TIMER.state;
-	pause_reason = TIMER.pause_reason;
 	//
 	pthread_spin_unlock(&timer_lock);
 
 	switch (timer_state) {
-		case TIMER_STATE_READY:
+		default: break; // false
+
 		case TIMER_STATE_ACTIVE:
 		case TIMER_STATE_PAUSE:
-		case TIMER_STATE_STOP:
-			return (int) pause_reason;
-
-		default: // TIMER_PAUSE_NONE
+			return true;
 	}
-	return (int) TIMER_PAUSE_NONE;
-}
-
-timedelta_t timer_get_time_now(timer_comparison_t comparison)
-{
-	timer_state_t timer_state;
-	timestamp_t run_delta = 0;
-	pause_t pause_delta;
-
-	pthread_spin_lock(&timer_lock);
-	//
-	timer_state = TIMER.state;
-
-	switch (timer_state) {
-		case TIMER_STATE_READY:
-			run_delta = TIMER.opts.start_delay;
-			break;
-
-		/* FOR NEXT TIME: This is incorrect, but I can't be assed to figure it
-		 * out right now */
-		case TIMER_STATE_PAUSE:
-			memcpy(&pause_delta, &TIMER.pause_delta);
-			// fallthrough
-		case TIMER_STATE_ACTIVE:
-			run_delta = _timer_get_run_delta_now();
-			break;
-
-		case TIMER_STATE_STOP:
-		case TIMER_STATE_DONE:
-			run_delta = TIMER.pause_ts;
-			break;
-
-		default: // 0
-	}
-	//
-	pthread_spin_unlock(&timer_lock);
-
-	if (timer_state == TIMER_STATE_PAUSE) {
-		// something something add up the additional pause delta
-	}
-
-	// something something do some other shit with the comparison
-
-	return (timedelta_t) 0;
-}
-
-/* ^^ TODO: add comparison logic */
-timestamp_t timer_get_split_time_now(void)
-{
-	timestamp_t now_ts = timestamp_now();
-	timestamp_t split_ts = (timestamp_t) 0u;
-
-	size_t split_idx;
-	split_t * ref = NULL;
-
-	pthread_rwlock_rdlock(&timer_lock);
-	//
-	if (!timer_ctx.splits) {
-		pthread_rwlock_unlock(&timer_lock);
-		return 0;
-	}
-
-	split_idx = timer_ctx.split_idx;
-	if (split_idx == 0) {
-		/* Final split, jump to the end of the list */
-		split_idx = timer_ctx.splits->len + 1;
-	}
-
-	while (split_idx) {
-		ref = &(timer_ctx.splits->_data[split_idx - 1]);
-		if (!ref->skipped) {
-			split_ts = ref->split_ts;
-			break;
-		}
-
-		--split_idx;
-	}
-
-	split_ts = split_ts ? split_ts : timer_ctx.start_ts;
-	//
-	pthread_rwlock_unlock(&timer_lock);
-
-	return now_ts - split_ts;
-}
-
-size_t timer_get_split_idx(void)
-{
-	size_t split_idx;
-
-	pthread_rwlock_rdlock(&timer_lock);
-	//
-	split_idx = timer_ctx.split_idx;
-	//
-	pthread_rwlock_unlock(&timer_lock);
-
-	return split_idx;
+	return false;
 }
 
 
-/* --- State machine transitions --- */
+/* --- State machine transitions (main thread ONLY) --- */
 
 /* Initialize the timer (aka load the splits) --
  * returns nonzero if the timer context has been modified */

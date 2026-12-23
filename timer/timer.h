@@ -3,13 +3,13 @@
 #include "common.h"
 #include "timer_common.h"
 
-bool timer_is_running(void);
-bool timer_is_scanning(void);
-bool timer_is_paused(void);
-int timer_get_pause_reason(void);
-timestamp_t timer_get_time_now(timer_comparison_t comparison);
-timestamp_t timer_get_split_time_now(void);
+timedelta_t timer_get_run_delta_now(timer_comparison_t comparison);
+timedelta_t timer_get_split_delta_now(split_t * ref, timer_comparison_t comparison);
 size_t timer_get_split_idx(void);
+int timer_get_pause_reason(void);
+bool timer_is_paused(void);
+bool timer_is_scanning(void);
+bool timer_is_running(void);
 
 int timer_init(void * arg);
 int timer_clear(void);

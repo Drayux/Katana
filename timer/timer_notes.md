@@ -232,3 +232,46 @@ clock is not. Locking the entire lua state every pass on the chance the time
 is needed seems excessive, but so does collecting the time every pass, even if
 no timer action happens. Also, collect and copy kills a bit of per-frame
 precision for the sake of the UI.
+
+--- 
+
+### Removing multiple levels of load deltas
+
+##### **Trivial example -- only load time or RTA time**
+- Assume timer has been paused for some time.
+  > The pause timestamp is set, say 3000
+  > The run timer (real time) is at maybe 4000 by now
+- Also assume that we paused from 1000 - 1500 for the sake of example
+  > Pause delta is 500
+
+_Thus, the RTA is 4000 and the LRT is 2500_
+
+2500 <- Pause timestamp - pause delta
+  > the "delta in progress" is cancelled by its computed time
+
+##### **A third time complicates this slightly**
+- (same setup as before) <-- except the load timer is paused
+- Assume the original pause is split at 250/250
+
+RTA: 4000  <- real - "total `<= REAL aka 0` pauses" === 4000 - 0
+LRT: 2750  <- pause - "total `<= LOAD` pauses" === 3000 - (250 + 0)
+PRT: 2500  <- pause - "total `<= PAUSE` pauses" === 3000 - (250 + 250 + 0)
+
+##### **Alternatively, the pause timer is currently paused**
+
+RTA: 4000  <- real - "no pauses" === 4000 - 0
+LRT: 3750  <- real - "total `<= LOAD` pauses" === 4000 - (250 + 0)
+PRT: 2500  <- pause - "total `<= PAUSE` pauses" === 3000 - (250 + 250 + 0)
+
+#### Conclusion
+
+Looks like my confusion was when to use the pause timestamp versus the real one.
+
+I was concerned about including the "real time" - "pause timestamp" to
+accumulate an additional "pause in progress" if we're using a different metric.
+But, any greater pause doesn't care about whatever this value would become.
+(Since adding it to the pause timestamp would be cancelled by the lesser pauses
+sum, also including the computed "delta in progress.")
+
+Similarly, <= pauses don't need this value because it is never summed in the
+first place (as it doesn't 'count' for this level of pause.)
